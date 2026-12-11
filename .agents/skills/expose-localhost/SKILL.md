@@ -154,6 +154,8 @@ Add `--url https://{DOMAIN}` if using a specific domain.
 
 ### Step 3: Handle Errors
 
+If the tunnel fails and the cause is not covered below, read [references/TROUBLESHOOTING.md](references/TROUBLESHOOTING.md).
+
 If a traffic policy action fails due to plan limitations:
 
 1. Tell the user which specific action requires an upgrade

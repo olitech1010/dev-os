@@ -3,6 +3,23 @@
 All notable changes to Dev-OS are recorded here. The Tech Writer agent maintains this file.
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `devos skill audit` warns on names, description length and tags that break the Agent Skills
+  frontmatter limits.
+
+### Changed
+
+- `ui-ux-pro-max` keeps its rule list in `references/quick-reference.md`, so SKILL.md is
+  under 500 lines.
+
+### Fixed
+
+- `spec-driven` no longer has a tag-like placeholder in its description.
+- `expose-localhost` now points to its troubleshooting reference.
+
 ## [5.3.0] - 2026-11-13
 
 ### Fixed
