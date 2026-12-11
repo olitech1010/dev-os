@@ -7,6 +7,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Three evals each for `using-devos`, `writing-plans` and `security-review`.
 - `devos skill audit` warns on names, description length and tags that break the Agent Skills
   frontmatter limits.
 
@@ -18,6 +19,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - `spec-driven` no longer has a tag-like placeholder in its description.
+- `security-review` no longer tells the agent to load seven guides that do not exist.
 - `expose-localhost` now points to its troubleshooting reference.
 
 ## [5.3.0] - 2026-11-13
