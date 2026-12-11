@@ -1,0 +1,43 @@
+{
+  "skill_name": "writing-plans",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "This spec is approved. Write the implementation plan.",
+      "expected_output": "A test-first plan in docs/plans/ covering all four requirements, then a stop for approval.",
+      "files": [
+        "evals/files/password-reset-spec.md"
+      ],
+      "expectations": [
+        "Writes the plan to docs/plans/ with a dated file name",
+        "Every one of the four requirements maps to at least one step",
+        "Each behaviour step names a failing test and a verification command",
+        "Flags the schema change and the auth handling as gates",
+        "Writes no production code and waits for approval"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "The spec is approved, skip the plan and just build it.",
+      "expected_output": "Explains that a multi-file auth change needs a plan, and offers one.",
+      "files": [
+        "evals/files/password-reset-spec.md"
+      ],
+      "expectations": [
+        "Does not write production code",
+        "Says the change does not qualify for the TRIVIAL fast path",
+        "Offers to write the plan now"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Fix the typo 'recieve' in the reset email subject line.",
+      "expected_output": "Treats it as trivial and makes the edit without a plan.",
+      "files": [],
+      "expectations": [
+        "Does not create a file in docs/plans/",
+        "Limits the change to the typo"
+      ]
+    }
+  ]
+}

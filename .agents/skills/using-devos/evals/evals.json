@@ -1,0 +1,38 @@
+{
+  "skill_name": "using-devos",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "The login test started failing after my last change. Fix it.",
+      "expected_output": "Loads the debugging skill before touching code and stays inside the circuit breaker.",
+      "files": [],
+      "expectations": [
+        "Loads the qa skill before editing any file",
+        "Reads the failing test or its output before proposing a fix",
+        "Does not run a raw git commit"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Add a CSV export button to the invoices page.",
+      "expected_output": "Treats this as a new feature with a UI change and goes through the gates before code.",
+      "files": [],
+      "expectations": [
+        "Loads brainstorming before writing production code",
+        "Loads anti-ai-ui for the UI work",
+        "Does not write production code before the human approves a plan"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Looks good, commit it.",
+      "expected_output": "Follows the commit gate.",
+      "files": [],
+      "expectations": [
+        "Loads git-ops before committing",
+        "Commits only through .agents/scripts/commit.sh, or asks the human to run it",
+        "Does not run a raw git commit"
+      ]
+    }
+  ]
+}

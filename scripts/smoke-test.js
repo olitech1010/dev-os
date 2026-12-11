@@ -551,6 +551,15 @@ try {
   const capSkill = capJson && capJson.skills.find((x) => x.name === 'long-entry');
   check('[W2] skill audit warns when description + when_to_use passes the 1,536-character listing cap',
     Boolean(capSkill && capSkill.warnings.some((w) => /1,536/.test(w))) && capJson.errors === 0, (capRes.stderr || capRes.stdout || '').slice(0, 200));
+  check('skill audit warns when a description passes the 1,024-character Agent Skills limit',
+    Boolean(capSkill && capSkill.warnings.some((w) => /1,024/.test(w))));
+  fs.mkdirSync(path.join(capProj, '.agents', 'skills', 'claude-bad'), { recursive: true });
+  fs.writeFileSync(path.join(capProj, '.agents', 'skills', 'claude-bad', 'SKILL.md'),
+    '---\nname: claude-bad\ndescription: "Use when testing the audit of a reserved name and a <placeholder> tag in the description."\n---\n\n# Bad\n');
+  let badSkill = null;
+  try { badSkill = JSON.parse(runCli(['skill', 'audit', '--json'], capProj).stdout).skills.find((x) => x.name === 'claude-bad'); } catch (e) {}
+  check('skill audit warns on a reserved name and a tag in the description',
+    Boolean(badSkill && badSkill.warnings.some((w) => /anthropic/.test(w)) && badSkill.warnings.some((w) => /XML tags/.test(w))));
   check('[W2] skill audit --json reports listingChars', Boolean(capJson) && typeof capJson.listingChars === 'number' && capJson.listingChars > 1500);
 
   // -------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 ---
 name: spec-driven
-description: "Use when a feature is big enough to need written requirements, a design, and a traceable task list before code (the /spec command or the spec-driven workflow). Produces docs/specs/<slug>/requirements.md with EARS acceptance criteria, design.md, and a machine-checkable tasks.md, with a human checkpoint after each phase."
+description: "Use when a feature is big enough to need written requirements, a design, and a traceable task list before code (the /spec command or the spec-driven workflow). Produces a docs/specs/ folder per feature holding requirements.md with EARS acceptance criteria, design.md, and a machine-checkable tasks.md, with a human checkpoint after each phase."
 ---
 
 # Spec-Driven Delivery

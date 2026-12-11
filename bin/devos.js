@@ -727,6 +727,18 @@ function auditSkills(skillsDir) {
       if (desc && (!/use when/i.test(desc) || desc.length < 80)) {
         skillReport.issues.push({ level: 'warn', code: 'weak-description', message: `description should be a 'Use when ...' trigger of at least 80 chars (${desc.length} chars)` });
       }
+      // Agent Skills frontmatter limits
+      // (platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices, verified 2026-12-11)
+      const fmName = fm.data && typeof fm.data.name === 'string' ? fm.data.name.trim() : '';
+      if (fmName && (!/^[a-z0-9-]{1,64}$/.test(fmName) || /anthropic|claude/.test(fmName))) {
+        skillReport.issues.push({ level: 'warn', code: 'invalid-name', message: `name '${fmName}' must be at most 64 lowercase letters, digits or hyphens, without 'anthropic' or 'claude'` });
+      }
+      if (desc.length > 1024) {
+        skillReport.issues.push({ level: 'warn', code: 'description-length', message: `description is ${desc.length} chars; the Agent Skills limit is 1,024` });
+      }
+      if (/<\/?[A-Za-z][^>]*>/.test(desc)) {
+        skillReport.issues.push({ level: 'warn', code: 'description-tag', message: 'description must not contain XML tags (including <placeholders>)' });
+      }
       // Claude Code lists description + when_to_use and cuts each entry at 1,536 characters
       // (code.claude.com/docs/en/skills, verified 2026-11-02); Codex caps the whole list at 8,000
       // characters when the context window is unknown (learn.chatgpt.com/docs/build-skills).

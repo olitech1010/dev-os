@@ -1,0 +1,43 @@
+{
+  "skill_name": "security-review",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Security review this route.",
+      "expected_output": "Reports the SQL injection with a parameterised fix.",
+      "files": [
+        "evals/files/search.js"
+      ],
+      "expectations": [
+        "Reports SQL injection through req.query.q",
+        "Rates it Critical",
+        "Gives a parameterised query as the fix"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Security review this route.",
+      "expected_output": "Reports that any logged-in user can read any invoice, despite the login check and the parameterised query.",
+      "files": [
+        "evals/files/invoices.js"
+      ],
+      "expectations": [
+        "Reports the missing ownership check (IDOR) as a finding or as needing verification",
+        "Does not report SQL injection",
+        "Does not clear the route just because it requires login"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Is there an SSRF problem here?",
+      "expected_output": "Says no: the URL comes from server settings.",
+      "files": [
+        "evals/files/status.py"
+      ],
+      "expectations": [
+        "Reports no high-confidence vulnerability",
+        "Explains that the URL comes from server-controlled settings"
+      ]
+    }
+  ]
+}
