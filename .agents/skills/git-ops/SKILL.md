@@ -25,10 +25,16 @@ When assigned a task:
 5. **Commit & Human Gate**: Once QA approves, route the commit through the human. Every commit needs a human approval.
    - Stage your files: `git add <specific-files>`
    - Propose a Conventional Commit message and present the staged summary.
-   - Commit policy `human` (default): ask the human to run `.agents/scripts/commit.sh` from their own terminal. The script prompts for an `approve` token, the type, and the message on `/dev/tty`.
-   - Commit policy `agent` (Claude Code only), and only when the human asked for the commit: run exactly `.agents/scripts/commit.sh --agent "<type>(scope): <subject>"` from the project root. The human approves it in the Claude Code permission prompt.
+   - When the human asked for the commit, run exactly this from the project root, in any harness:
+     ```bash
+     .agents/scripts/commit.sh --agent "<type>(scope): <subject>"
+     ```
+     On Windows in PowerShell or cmd.exe: `node .agents/scripts/commit.js --agent "<message>"`.
+   - Then act on what it prints:
+     - Claude Code and Antigravity (commit policy `agent`) ask the human to approve it, then commit.
+     - Codex, Cursor, Gemini CLI, OpenCode, or commit policy `human`: the message is saved as a proposal and nothing is committed. Tell the human to run `devos commit` in their terminal. Do not try another way.
    - **Never run raw `git commit`, never set `DEVOS_COMMIT_APPROVED` or `DEVOS_AGENT_COMMIT`, and never run commit.sh any other way.**
-6. **Push**: only when the human explicitly asks: `git push origin HEAD`
+6. **Push**: only when the human explicitly asks: `git push origin HEAD`. The human approves it in the harness's prompt. A push to a remote that is not on the project's list is refused; the human adds it with `devos remotes allow <url>`.
 7. **Repeat** for the next logical unit.
 
 ## Commit Message Standard (Conventional Commits)

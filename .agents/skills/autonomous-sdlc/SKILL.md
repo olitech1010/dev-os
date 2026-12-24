@@ -145,7 +145,7 @@ $ devos run --step inception
 # (paste into AI assistant, receive PROJECT_REQUIREMENTS.md)
 
 $ devos run --step design
-# → Prints delegation prompt for the UI Designer (design catalog match)
+# → Prints delegation prompt for the UI Designer (design research, then DESIGN.md)
 
 $ devos run --step tasks
 # → Orchestrator prompt: produce TASK_BOARD.md + trigger brainstorming → writing-plans

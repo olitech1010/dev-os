@@ -38,4 +38,11 @@ Requested action: $ARGUMENTS (default: `audit`)
    devos skill add <owner/repo>
    ```
 
+6. **Check that nothing changed since it was reviewed:**
+   ```bash
+   devos skill audit --trust
+   ```
+
+A skill you add goes to `.agents/quarantine/`. The human reads it and releases it with `devos skill trust <name>`. Never move it yourself.
+
 `devos skill add`, `devos skill sync`, and `devos skill update` change installed skills and may download third-party content. Show the human the exact command and source and get explicit approval before running them. Run `devos skill sync --dry-run` before any sync.

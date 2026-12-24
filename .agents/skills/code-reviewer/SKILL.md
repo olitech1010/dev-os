@@ -37,6 +37,8 @@ This skill guides the agent in conducting professional and thorough code reviews
 2.  **Preflight (Optional)**: If the changes are substantial, ask the user if they want to run `npm run preflight` before reviewing.
 
 ### 3. In-Depth Analysis
+**Codebase map (optional):** when `graft/INDEX.md` exists, follow `.agents/skills/codebase-map/SKILL.md`, run `graft blast`, and list the affected callers. It informs the review and never blocks by itself.
+
 Analyze the code changes based on the following pillars:
 
 *   **Correctness**: Does the code achieve its stated purpose without bugs or logical errors?

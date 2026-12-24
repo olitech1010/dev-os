@@ -52,10 +52,14 @@ HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 # explicitly. Other harnesses treat exit 0 with no output as permission, so they print nothing.
 # The trap covers every allow path, including the early exits; devos_block sets DEVOS_DECIDED
 # so a refusal is never followed by an allow.
+# A gate that wants a human answer sets ASK_REASON instead of printing: a later gate may still
+# refuse the call, and two JSON documents on stdout would be no answer at all.
+ASK_REASON=""
 devos_emit_allow_on_exit() {
     _devos_st=$?
     [ "$_devos_st" = "0" ] || return 0
     [ "$DEVOS_DECIDED" = "1" ] && return 0
+    if [ -n "$ASK_REASON" ]; then devos_ask "$ASK_REASON"; return 0; fi
     command -v devos_allow >/dev/null 2>&1 && devos_allow
     return 0
 }
@@ -86,6 +90,7 @@ if [ -f "$HELPER" ] && command -v node >/dev/null 2>&1; then
 fi
 
 PARSE=""; TOOL_NAME=""; COMMAND=""; ROOT=""; GIT_COMMIT="0"; APPROVAL_ENV="0"; MARKER_TAMPER="0"; COMMIT_SH="none"
+COMMIT_AGENT="0"; COMMIT_MSG_SHA=""; GIT_PUSH="0"; EXFIL=""; EXFIL_KIND=""; AUTO_RESUME="0"
 DESTRUCTIVE=""; UNSURE="0"; TARGETS=""; UTARGETS=""
 EDIT_EXISTS="0"; EDIT_LINES=""; EDIT_BYTES=""; SESSION_ID=""; PROTECTED=""; FALLBACK="0"
 while IFS= read -r line; do
@@ -98,6 +103,12 @@ while IFS= read -r line; do
         APPROVAL_ENV=*)  APPROVAL_ENV="${line#APPROVAL_ENV=}" ;;
         MARKER_TAMPER=*) MARKER_TAMPER="${line#MARKER_TAMPER=}" ;;
         COMMIT_SH=*)     COMMIT_SH="${line#COMMIT_SH=}" ;;
+        COMMIT_AGENT=*)  COMMIT_AGENT="${line#COMMIT_AGENT=}" ;;
+        COMMIT_MSG_SHA=*) COMMIT_MSG_SHA="${line#COMMIT_MSG_SHA=}" ;;
+        GIT_PUSH=*)      GIT_PUSH="${line#GIT_PUSH=}" ;;
+        EXFIL=*)         EXFIL="${line#EXFIL=}" ;;
+        EXFIL_KIND=*)    EXFIL_KIND="${line#EXFIL_KIND=}" ;;
+        AUTO_RESUME=*)   AUTO_RESUME="${line#AUTO_RESUME=}" ;;
         DESTRUCTIVE=*)   DESTRUCTIVE="${line#DESTRUCTIVE=}" ;;
         UNSURE=*)        UNSURE="${line#UNSURE=}" ;;
         EDIT_EXISTS=*)   EDIT_EXISTS="${line#EDIT_EXISTS=}" ;;
@@ -124,11 +135,14 @@ fallback_reason() {
         echo "self-approval variable"; return 0
     fi
     # commit.sh only as the literal command word .agents/scripts/commit.sh (see hook-input.js COMMIT_SH)
+    if printf '%s' "$FB" | grep -Eq '\.agents[^[:space:]]*commit\.js|devos[^;&|]*[[:space:]]commit([^-A-Za-z]|$)'; then
+        echo "commit gate launcher (cannot be checked without the parser)"; return 0
+    fi
     if printf '%s' "$FB" | grep -oE '[^[:space:];&|()]*commit\.sh' | grep -vqx '\.agents/scripts/commit\.sh' \
         || printf '%s' "$FB" | grep -Eq "${B}(bash|sh|zsh|dash|ksh|source|eval|\.)[[:space:]]+[^;&|]*commit\.sh"; then
         echo "commit.sh run in a non-canonical form"; return 0
     fi
-    if printf '%s' "$FB" | grep -Eq 'devos-(trivial-budget|session-stamp)|\.git/(worktrees/[^/]+/)?(devos-|hooks/)'; then
+    if printf '%s' "$FB" | grep -Eq 'devos-(trivial-budget|session-stamp|commit-ticket|commit-grant)|\.agents/config\.json|\.git/(worktrees/[^/]+/)?(devos-|hooks/)'; then
         echo "Dev-OS gate state (.git/devos-*, .git/hooks/*)"; return 0
     fi
     if printf '%s' "$FB" | grep -Eq "${B}git([^A-Za-z0-9_.-][^;&|]*)?[[:space:]](commit|commit-tree|merge|cherry-pick|revert|am)([^A-Za-z0-9_-]|\$)|alias\.[A-Za-z0-9_-]+=[[:space:]]*!?[[:space:]]*(git[[:space:]]+)?commit"; then
@@ -146,7 +160,10 @@ fallback_reason() {
     if printf '%s' "$FB" | grep -Eq "${B}(mkfs|find[^;&|]*[[:space:]]-delete)|aws[[:space:]]+s3[[:space:]]+(rm|rb)([^A-Za-z]|\$)|gcloud[^;&|]*projects[[:space:]]+delete"; then
         echo "destructive command"; return 0
     fi
-    if printf '%s' "$FB" | grep -Eq "(CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|GEMINI_CLI|CODEX_SANDBOX|CODEX_THREAD_ID|CURSOR_AGENT|AI_AGENT|env[[:space:]]+-[A-Za-z]*i|exec[[:space:]]+-[A-Za-z]*c)" \
+    if printf '%s' "$FB" | grep -Eq "${B}git[^;&|]*[[:space:]](push|remote[[:space:]]+(add|set-url)|clone[^;&|]*--mirror)|${B}gh[[:space:]]+repo[[:space:]]+(create|fork)"; then
+        echo "git push or remote change (the exfiltration gate needs the parser)"; return 0
+    fi
+    if printf '%s' "$FB" | grep -Eq "(ANTIGRAVITY_AGENT|OPENCODE_CLIENT|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|GEMINI_CLI|CODEX_SANDBOX|CODEX_THREAD_ID|CURSOR_AGENT|AI_AGENT|env[[:space:]]+-[A-Za-z]*i|exec[[:space:]]+-[A-Za-z]*c)" \
         && printf '%s' "$FB" | grep -Eq "commit\.sh|${B}git([^A-Za-z0-9_.-]|\$)"; then
         echo "agent marker tampering"; return 0
     fi
@@ -285,6 +302,9 @@ block() {
 $msg"; else _BLOCK_MSG="$msg"; fi
     done
     LOG_TELEMETRY "$RULE" "$SUBJECT"
+    if [ -f "$HOOK_DIR/lib/action-log.js" ] && command -v node >/dev/null 2>&1; then
+        node "$HOOK_DIR/lib/action-log.js" --blocked "$RULE" "$TOOL_NAME" "$SUBJECT" >/dev/null 2>&1
+    fi
     if command -v devos_block >/dev/null 2>&1; then
         devos_block "$_BLOCK_MSG"
     fi
@@ -306,7 +326,7 @@ if [ "$APPROVAL_ENV" = "1" ]; then
     block "RULE_8_COMMIT_GATE" \
         "[ FAIL ] Dev-OS Policy Violation (Hard Rule 8: Mechanical Commit Gate)" \
         "         Assigning or exporting DEVOS_COMMIT_APPROVED, DEVOS_HEADLESS_COMMIT or DEVOS_AGENT_COMMIT inside a command is self-approval and is blocked." \
-        "         Stop and present a summary for human review; the human commits via .agents/scripts/commit.sh."
+        "         Stop and present a summary for human review; when they ask for the commit, use .agents/scripts/commit.sh --agent."
 fi
 
 # 0b. Agent-shell markers (CLAUDECODE, GEMINI_CLI, ...) may not be removed around git or commit.sh.
@@ -314,7 +334,7 @@ if [ "$MARKER_TAMPER" = "1" ]; then
     block "RULE_8_COMMIT_GATE" \
         "[ FAIL ] Dev-OS Policy Violation (Hard Rule 8: Mechanical Commit Gate)" \
         "         Unsetting or overriding agent-shell markers (or clearing the environment) together with git or commit.sh is blocked." \
-        "         Present your changes for human review; the human commits via .agents/scripts/commit.sh."
+        "         Present your changes for human review; when they ask for the commit, use .agents/scripts/commit.sh --agent."
 fi
 
 # 0c. Gate state (TRIVIAL budget, session stamp, git hooks) is not writable by tool calls.
@@ -343,32 +363,92 @@ if [ "$GIT_COMMIT" = "1" ] && [ "$DEVOS_COMMIT_APPROVED" != "true" ]; then
         "         Present your changes for human review; commits go through: .agents/scripts/commit.sh"
 fi
 
-# 2b. commit.sh must run as the literal command word ".agents/scripts/commit.sh" so the Claude Code
-#     ask rule Bash(.agents/scripts/commit.sh *) matches and the human is asked to approve it.
+# 2b. The commit gate must run as one of two literal spellings, so the harness prompt matches it.
 if [ "$COMMIT_SH" = "noncanonical" ]; then
     block "RULE_8_COMMIT_GATE" \
         "[ FAIL ] Dev-OS Policy Violation (Hard Rule 8: Mechanical Commit Gate)" \
-        "         commit.sh must be run exactly as: .agents/scripts/commit.sh ... (from the project root)." \
-        "         Running it through bash/sh/source/eval, ./, an absolute path or a substitution is blocked," \
-        "         because that spelling would skip the human approval prompt."
+        "         commit.sh must be run exactly as: .agents/scripts/commit.sh --agent \"<message>\"" \
+        "         or, on Windows:                    node .agents/scripts/commit.js --agent \"<message>\"" \
+        "         from the project root. Running it through bash/sh/source/eval, ./, an absolute path or a" \
+        "         substitution is blocked, because that spelling would skip the human approval prompt."
 fi
 
-# A canonical commit.sh call always goes to the human, even if the settings ask rule was
-# removed. The "ask" reply is Claude Code's shape and only Claude Code honours it: Codex
-# documents ask as not yet supported, Cursor accepts ask on preToolUse without enforcing it
-# (and blocks a reply that is not in its own schema), and Antigravity requires a "decision".
-# Commit policy `agent` is Claude-Code-only by design, so on every other harness the agent
-# commit path is refused rather than silently allowed without an approval prompt.
-if [ "$COMMIT_SH" = "canonical" ] && [ $# -eq 0 ]; then
-    if [ "$(devos_hook_format 2>/dev/null || echo claude)" = "claude" ]; then
-        printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"Dev-OS: commits need your approval. Review the staged changes and the commit message before allowing."}}'
+# human_prompt: can this harness put a question to the human that the agent cannot answer?
+# Claude Code: permissionDecision "ask". Antigravity: decision "force_ask", documented as "Always
+# prompts you for approval, ignoring cached permissions" (antigravity.google/docs/hooks, read
+# 2026-12-24). Codex parses "ask" but does not support it, Cursor does not enforce it, and an
+# OpenCode saved approval can satisfy one, so those three get no prompt from Dev-OS.
+human_prompt() {
+    [ $FROM_ARGS -eq 0 ] || return 1
+    case "$(devos_hook_format 2>/dev/null || echo claude)" in
+        claude|antigravity) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+FROM_ARGS=$#
+
+# The run a human started hit its budget. The session that was doing it stops until the human
+# resumes it; other sessions in the same project carry on.
+if [ -n "$SESSION_ID" ] && [ -f ".agents/memory/sdlc-state.json" ] \
+    && grep -Eq '"runStatus"[[:space:]]*:[[:space:]]*"paused"' ".agents/memory/sdlc-state.json" \
+    && grep -Fq "\"pausedSession\": \"$SESSION_ID\"" ".agents/memory/sdlc-state.json"; then
+    if [ "$AUTO_RESUME" = "1" ] && human_prompt; then
+        ASK_REASON="Dev-OS: this resumes a devos auto run that stopped at its budget. Allow it to continue?"
     else
-        block "AGENT_COMMIT_UNSUPPORTED_HARNESS" \
-            "[ FAIL ] Dev-OS Commit Gate (Hard Rule 8): agent commits are Claude Code only." \
-            "         This harness has no per-call approval prompt Dev-OS can rely on, so" \
-            "         .agents/scripts/commit.sh --agent is refused here." \
-            "         Ask the human to run .agents/scripts/commit.sh themselves."
+        block "AUTO_RUN_PAUSED" \
+            "[ FAIL ] Dev-OS: the devos auto run is paused (its budget is used up)." \
+            "         The checkpoint is in docs/CURRENT_STATE.md. Stop, summarise it for the human, and wait." \
+            "         The human continues it with: devos auto --resume [--budget tokens=N,hours=H]"
     fi
+fi
+
+# 2c. Exfiltration gate: this repository and its files go only where the human allowed.
+if [ -n "$EXFIL" ] && [ "$DEVOS_EXFIL_APPROVED" != "true" ]; then
+    if [ "$EXFIL_KIND" != "push" ] && human_prompt; then
+        ASK_REASON="Dev-OS exfiltration gate: $EXFIL. Allow only if you asked for this."
+    else
+        block "EXFILTRATION_GATE" \
+            "[ FAIL ] Dev-OS Policy Violation (Exfiltration Gate): $EXFIL." \
+            "         Agents may push only to allowlisted remotes and may not send files elsewhere on their own." \
+            "         Ask the human. They can allow a remote with: devos remotes allow <url>" \
+            "         (stored in .agents/config.json), or export DEVOS_EXFIL_APPROVED=true for this session."
+    fi
+fi
+
+# 2d. A canonical commit call always goes to the human, even if the settings ask rule was removed.
+#     Claude Code: the prompt. Antigravity: the prompt, plus a one-time ticket that commit.sh needs,
+#     because Antigravity documents no marker commit.sh could recognise its shell by.
+#     Everywhere else commit.sh --agent only records a proposal for the human, so it may run.
+if [ "$COMMIT_SH" = "canonical" ] && [ $# -eq 0 ]; then
+    _FMT="$(devos_hook_format 2>/dev/null || echo claude)"
+    if [ "$_FMT" = "claude" ]; then
+        ASK_REASON="Dev-OS: commits need your approval. Review the staged changes and the commit message before allowing."
+    elif [ "$COMMIT_AGENT" != "1" ]; then
+        block "RULE_8_COMMIT_GATE" \
+            "[ FAIL ] Dev-OS Commit Gate (Hard Rule 8): agents must pass --agent." \
+            "         Run: .agents/scripts/commit.sh --agent \"<type>(scope): <subject>\"" \
+            "         or on Windows: node .agents/scripts/commit.js --agent \"<type>(scope): <subject>\""
+    elif [ "$_FMT" = "antigravity" ]; then
+        if ! grep -Eq '"commitPolicy"[[:space:]]*:[[:space:]]*"agent"' .agents/manifest.json 2>/dev/null; then
+            block "RULE_8_COMMIT_GATE" \
+                "[ FAIL ] Dev-OS Commit Gate (Hard Rule 8): commit policy is \"human\"." \
+                "         If the human asked you to commit, tell them to run: devos commit-policy agent" \
+                "         After that you can commit here and Antigravity asks them to approve each commit."
+        fi
+        if [ -z "$COMMIT_MSG_SHA" ]; then
+            block "RULE_8_COMMIT_GATE" \
+                "[ FAIL ] Dev-OS Commit Gate (Hard Rule 8): the commit message could not be read from the command." \
+                "         Pass it as one plain quoted argument, without variables, substitutions or a heredoc."
+        fi
+        _TICKET=$(git rev-parse --git-path devos-commit-ticket 2>/dev/null)
+        [ -n "$_TICKET" ] && printf 'antigravity %s %s\n' "$(date +%s)" "$COMMIT_MSG_SHA" > "$_TICKET" 2>/dev/null
+        ASK_REASON="Dev-OS: commits need your approval. Review the staged changes and the commit message before allowing."
+    fi
+fi
+
+# 2e. Pushing publishes. Claude Code asks through its own rule Bash(git push *).
+if [ "$GIT_PUSH" = "1" ] && [ -z "$ASK_REASON" ] && [ "$(devos_hook_format 2>/dev/null)" = "antigravity" ] && human_prompt; then
+    ASK_REASON="Dev-OS: git push publishes your commits. Allow it?"
 fi
 
 # Gates 3-5 apply to files the tool call writes inside the project

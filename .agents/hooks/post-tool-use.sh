@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Dev-OS Runtime Hook: PostToolUse (matcher "Edit|Write|MultiEdit")
+# Dev-OS Runtime Hook: PostToolUse (every tool; run.js logs the call and stops here for all but file writes)
 # Runs the file-scoped mechanical scanner for the file the tool just wrote and feeds any
 # findings back to the model:
 #   *.tsx *.jsx *.vue *.svelte *.html  -> .agents/scripts/ui-taste-check.sh <file>
@@ -37,7 +37,7 @@ fi
 [ -n "$RAW_INPUT" ] || exit 0
 
 # Cheap pre-filter: most edits touch files no scanner covers, so skip node entirely.
-printf '%s' "$RAW_INPUT" | grep -Eq '"file_path"' || exit 0
+printf '%s' "$RAW_INPUT" | grep -Eq '"(file_path|filePath|Path|TargetFile|targetFile)"' || exit 0
 printf '%s' "$RAW_INPUT" | grep -Eiq '\.(tsx|jsx|vue|svelte|html|sql)"|\.env' || exit 0
 
 [ -f "$HELPER" ] && command -v node >/dev/null 2>&1 || exit 0
@@ -54,7 +54,10 @@ done <<EOF
 $PARSED
 EOF
 
-case "$TOOL_NAME" in Edit|Write|MultiEdit) ;; *) exit 0 ;; esac
+case "$TOOL_NAME" in
+    Edit|Write|MultiEdit|edit|write|write_to_file|replace_file_content|multi_replace_file_content) ;;
+    *) exit 0 ;;
+esac
 [ -n "$TARGET" ] && [ -n "$ROOT" ] || exit 0
 cd "$ROOT" 2>/dev/null || exit 0
 

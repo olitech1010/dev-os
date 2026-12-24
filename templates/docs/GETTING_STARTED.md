@@ -194,7 +194,7 @@ The **Orchestrator** (Autonomous Mode) oversees every stage:
 
 Dev-OS enforces code quality through automated runtime gates:
 
-1. **Mechanical Commit Gate:** Only a human commits, by running `.agents/scripts/commit.sh` from their own terminal. Raw `git commit` is blocked by the pre-commit hook, and AI agent shells are refused by `commit.sh`, the pre-commit hook, and the pre-merge-commit hook even with `DEVOS_COMMIT_APPROVED=true`. CI pipelines only: `DEVOS_HEADLESS_COMMIT=1` with `CI=true`. Projects installed with an older Dev-OS re-run `.agents/scripts/install-hooks.sh` (or `devos update`) to get these hooks.
+1. **Mechanical Commit Gate:** Every commit needs your approval. Ask the agent to commit: in Claude Code and Antigravity you approve it in the prompt, and in other tools the agent saves the message and you run `devos commit`. You can also run `devos commit` yourself at any time. Raw `git commit` is blocked by the pre-commit hook. CI pipelines only: `DEVOS_HEADLESS_COMMIT=1` with `CI=true`. Projects installed with an older Dev-OS re-run `.agents/scripts/install-hooks.sh` (or `devos update`) to get these hooks.
 2. **Mandatory Design Gate:** Modifying frontend UI files (`.tsx`, `.jsx`, `.vue`, `.svelte`, `.html`, `.css`) without an approved `DESIGN.md` at project root is blocked by `.agents/hooks/pre-tool-use.sh`.
 3. **Mechanical Humanizer Gate:** Documentation in `docs/` must pass `.agents/scripts/humanize-check.sh` to remove robotic text patterns before merging.
 4. **Universal Test Password:** Standard test accounts and seed fixtures must use `devos123` to eliminate authentication friction for human testers.

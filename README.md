@@ -4,7 +4,7 @@
 
 **by Clement Olives · Olives Technologies**
 
-![Version](https://img.shields.io/badge/version-v5.3.0-blue.svg)
+![Version](https://img.shields.io/badge/version-v5.4.0-blue.svg)
 ![npm](https://img.shields.io/badge/npm-%40olives%2Fdevos-red.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
@@ -12,7 +12,7 @@
 npx @olives/devos init
 ```
 
-Dev-OS installs a team of specialist agents, slash commands, skills and runtime gates into your project. You talk to an Orchestrator; it routes work to a Developer, QA, Tester, Security and the other specialists, and nothing reaches git history until a human commits it from their own terminal. The gates are mechanical: hook scripts and git hooks block the action, so they do not depend on the model remembering a rule. The CLI is a single zero-dependency Node script (`bin/devos.js`).
+Dev-OS installs a team of specialist agents, slash commands, skills and runtime gates into your project. You talk to an Orchestrator; it routes work to a Developer, QA, Tester, Security and the other specialists, and nothing reaches git history until a human approves that commit. The gates are mechanical: hook scripts and git hooks block the action, so they do not depend on the model remembering a rule. The CLI is a single zero-dependency Node script (`bin/devos.js`).
 
 ## Contents
 
@@ -105,14 +105,14 @@ The full list is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Agent roster
 
-Personas live in `.agents/agents/` and are generated into `.claude/agents/` with their own `tools` and `model` frontmatter, so reviewers and arbiters get narrower tool sets than builders. The default install currently has 13 agents:
+Personas live in `.agents/agents/` and are generated into `.claude/agents/` with their own `tools` and `model` frontmatter, so reviewers and arbiters get narrower tool sets than builders. The default install currently has 14 agents:
 
 | Agent | Role |
 |---|---|
 | `orchestrator` | Triages work (TRIVIAL, STANDARD, CRITICAL), delegates, runs the loop, keeps project memory through the `shared-memory` skill, and leads Autonomous Mode (`/auto`). Never writes production code or commits. |
 | `architect` | Turns an idea into requirements with the `grill-me` skill and leads Spec-Driven Delivery. Does not write code. |
 | `pm` | User stories, Given-When-Then acceptance criteria, MVP boundaries. |
-| `ui-designer` | Owns the Design Gate: applies `anti-ai-ui` and a matched design system to produce `DESIGN.md`. |
+| `ui-designer` | Owns the Design Gate: collects real designs of similar products, shows you a board, and writes `DESIGN.md` from the direction you pick. |
 | `developer` | Implements features and fixes. Presents staged changes for review and never commits. |
 | `dba` | Schemas, migrations and RLS policies. Dry-run plan before anything destructive. |
 | `tester` | Writes and runs tests from the spec. Reports failures, does not fix code. |
@@ -122,6 +122,7 @@ Personas live in `.agents/agents/` and are generated into `.claude/agents/` with
 | `devops` | CI/CD, infrastructure as code, SLOs, observability and incident runbooks. Plan and dry run before any change. |
 | `tech-writer` | Docs, ADRs, semver, changelog and release notes. Sole owner of the Humanizer gate. |
 | `tech-lead` | Read-only arbiter for the circuit breaker: one binding written decision, never a patch. |
+| `judge` | Scores a cheaper model's result in the cost cascade and decides whether a stronger model must redo it. |
 
 **Maintainer pack** (`devos pack add maintainer`, sources in `.agents/maintainer/`), for people developing Dev-OS itself:
 
@@ -144,7 +145,7 @@ Sources are in `.agents/commands/`; `devos init` and `devos update` generate `.c
 | `/architect <idea>` | architect | inception | Requirements grilling into `docs/PROJECT_REQUIREMENTS.md` |
 | `/spec <slug>` | architect | spec-driven | Requirements, design and tasks with three human checkpoints |
 | `/pm <idea>` | pm | product-planning | User stories and acceptance criteria |
-| `/design [keywords]` | ui-designer | standard | Match a brand design system and write `DESIGN.md` |
+| `/design [keywords]` | ui-designer | standard | Research real designs, let you pick a direction, and write `DESIGN.md` |
 | `/redesign [scope]` | orchestrator | standard | Refactor existing UI to an updated `DESIGN.md` |
 | `/fix <bug>` | developer | bugfix | Bug Fix Delivery |
 | `/refactor <scope>` | developer | standard | Refactor with the QA gate |
@@ -152,7 +153,7 @@ Sources are in `.agents/commands/`; `devos init` and `devos update` generate `.c
 | `/review [path]` | qa | direct | QA review of current changes |
 | `/secure [path]` | security | direct | Security scan of current changes |
 | `/research <topic>` | researcher | direct | Library, API or topic research |
-| `/commit [scope]` | developer | direct | Stage files and propose a message; the human runs the commit |
+| `/commit [scope]` | developer | direct | Stage files and commit; you approve it |
 | `/deploy <env>` | devops | infrastructure | Deployment plan and checklist |
 | `/sre <request>` | devops | infrastructure | IaC, SLOs and runbooks |
 | `/tech-writer <scope>` | tech-writer | documentation | Docs and ADRs |
@@ -178,9 +179,9 @@ Run `devos help` for the authoritative list. Every command also works as `npx @o
 | `list` | `agents` | Installed agents and skills |
 | `run "<idea>"` | `auto` | Autonomous SDLC runner |
 | `mode` | | `status`, `<interactive\|guided\|auto\|audit>`, `lock`, `unlock` |
-| `commit-policy` | | `status`, `agent` (Claude Code default: the agent commits, you approve each one), `human`. See [Commit model](#commit-model) |
+| `commit-policy` | | `status`, `agent` (the agent commits, you approve each one), `human`. See [Commit model](#commit-model) |
 | `pack` | `packs` | `pack list`, `pack add <name>` |
-| `skill` | `skills` | `list`, `add`, `update`, `sync`, `check`, `audit`, `find` |
+| `skill` | `skills` | `list`, `add`, `update`, `sync`, `check`, `audit [--trust]`, `trust`, `disable`, `find` |
 | `spec waves <slug>` | | Print the parallel waves of `docs/specs/<slug>/tasks.md` |
 | `spec check <slug>` | | Verify requirement coverage and task structure; exits 1 on gaps |
 | `build-plugin` | | Build the Claude Code plugin (default `dist/claude-plugin/`) |
@@ -188,7 +189,13 @@ Run `devos help` for the authoritative list. Every command also works as `npx @o
 | `design` | | `list`, `match "<query>"`, `apply <id>`, `sync` for design systems |
 | `scaffold` | | Recreate missing `CURRENT_STATE`, `TASK_BOARD`, `LESSONS` and `context.json` |
 | `telemetry` | | Local failure telemetry: `status`, `enable`, `disable`, `report`, `export`, `clear`, and more |
-| `eval` | `benchmark` | Capability evals and scorecards |
+| `eval` | `benchmark` | Capability evals and scorecards; `benchmark --harness <list>` compares agent CLIs |
+| `commit` | | Commit what is staged from your own terminal |
+| `remotes` | | Where agents may push: `list`, `allow <url>`, `remove <url>` |
+| `check --advisories` | | Known vulnerabilities in your lockfiles |
+| `cascade` | | Cheap model first: `status`, `init`, `run "<task>"` |
+| `secure --full` | | Security review of the whole repository |
+| `record <file.tape>` | | Render a terminal demo with vhs |
 | `version` | | CLI, Node and environment info |
 
 Common flags:
@@ -205,7 +212,7 @@ Common flags:
 | `--no-hooks` | Skip `.claude/settings.json` hooks and the git commit gate |
 | `--no-claude` | Skip `.claude/` generation |
 | `--install-gitleaks` | Install or upgrade Gitleaks through `install-hooks.sh` |
-| `--commit-policy <p>` | `init`/`update`: set the commit policy (default `agent` with Claude Code, else `human`) |
+| `--commit-policy <p>` | `init`/`update`: set the commit policy (default `agent` with Claude Code or Antigravity, else `human`) |
 | `-f, --force` | Overwrite customized files during update, after a backup |
 | `--json` | JSON output for diagnostics, listings and `spec` |
 | `--out <dir>`, `--print-path` | `build-plugin` output options |
@@ -315,51 +322,115 @@ Agents write code and stage it. Every commit needs a human approval, and you cho
 
 | Policy | Who runs the commit | How you approve |
 |---|---|---|
-| `human` (default without Claude Code) | You, with `.agents/scripts/commit.sh` in your own terminal | Type `approve`, the commit type and the message on `/dev/tty` |
-| `agent` (default with Claude Code) | The agent, with `.agents/scripts/commit.sh --agent "<message>"`, when you ask for a commit | Claude Code shows you a permission prompt for that exact command |
+| `agent` (default with Claude Code and Antigravity) | The agent, with `.agents/scripts/commit.sh --agent "<message>"`, when you ask for a commit | See the next table |
+| `human` (default elsewhere) | You, with `devos commit` in your own terminal | Type `approve`; the message an agent proposed is filled in for you |
+
+With `agent`, what you see depends on the tool:
+
+| Tool | "Commit it" leads to |
+|---|---|
+| Claude Code | A permission prompt with that exact command and message, in every permission mode |
+| Antigravity | Antigravity's own prompt (`force_ask`), plus a one-time ticket that `commit.sh` needs |
+| Codex, Cursor, Gemini CLI, OpenCode | A saved proposal. You run `devos commit`, read the message and approve. These tools have no prompt Dev-OS can rely on |
 
 ```bash
 devos commit-policy            # show the current policy
-devos commit-policy agent      # the agent commits; you approve each commit in the prompt
+devos commit-policy agent      # the agent commits; you approve each commit
 devos commit-policy human      # only you commit, from your own terminal
+devos commit                   # commit what is staged, from any shell, Windows included
+devos remotes                  # where agents may push: list, allow <url>, remove <url>
 ```
 
-In practice: the agent finishes the work and shows you a summary. You say "commit it". The agent runs the commit, and Claude Code asks you to approve that exact command and message. `git push` works the same way. You never open another terminal.
+`git push` works the same way: only when you ask, only to a remote on the list, and only after you approve the prompt.
 
 Why the `agent` policy is safe:
 
 - The approval comes through a channel the agent cannot write to. Dev-OS adds the ask rule `Bash(.agents/scripts/commit.sh *)` to `.claude/settings.json`. Explicit ask rules prompt in every permission mode, including auto mode and `bypassPermissions`, and an allow rule cannot override them.
 - Permission rules match the command text, so the PreToolUse hook blocks every other way of running the script: `bash commit.sh`, `./`, an absolute path, `source`, `eval`, and substitutions. It also blocks assigning `DEVOS_AGENT_COMMIT` or `DEVOS_COMMIT_APPROVED` inline.
-- `commit.sh --agent` checks the policy, that the shell is Claude Code, that the ask rule is present, and that it was invoked as `.agents/scripts/commit.sh` from the project root. The pre-commit hook re-checks the policy and the harness.
-- Codex, Gemini CLI and Cursor stay human-only, because they have no equivalent prompt that holds in every mode.
+- `commit.sh --agent` checks the policy, the harness and its approval channel (Claude Code's ask rule, or Antigravity's one-time ticket holding the hash of that exact message), and that it was invoked as `.agents/scripts/commit.sh` from the project root. The pre-commit hook re-checks the policy and the harness.
 
 Other rules:
 
-- Outside the `agent` policy, agent shells can never commit. `commit.sh`, the git `pre-commit` hook and the `pre-merge-commit` hook all refuse when an agent-shell variable is set (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `GEMINI_CLI`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`, `CODEX_THREAD_ID`, `CURSOR_AGENT`, `AI_AGENT`). Exporting `DEVOS_COMMIT_APPROVED=true` does not get around this.
+- Outside the `agent` policy, agent shells can never commit. `commit.sh`, the git `pre-commit` hook and the `pre-merge-commit` hook all refuse when an agent-shell variable is set (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `GEMINI_CLI`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`, `CODEX_THREAD_ID`, `CURSOR_AGENT`, `ANTIGRAVITY_AGENT`, `OPENCODE_CLIENT`, `AI_AGENT`). Exporting `DEVOS_COMMIT_APPROVED=true` does not get around this.
 - A raw `git commit` without `commit.sh` is refused by the pre-commit hook.
 - Headless commits are for CI only: `DEVOS_HEADLESS_COMMIT=1 .agents/scripts/commit.sh "<type>: <subject>"` works only with `CI=true`.
 - The pre-commit hook then runs Gitleaks (or the built-in scanner), `env-check.sh`, and, for matching staged files, `db-check.sh`, `ui-taste-check.sh` and `humanize-check.sh`.
 
-`/commit` stages and proposes a message. It runs the commit only under the `agent` policy, and then only through the permission prompt. Git hooks are not version-controlled, so after upgrading run `devos update` or `.agents/scripts/install-hooks.sh` to refresh them. Details: [templates/docs/PRE_COMMIT_HOOK.md](templates/docs/PRE_COMMIT_HOOK.md), installed into fresh projects as `docs/PRE_COMMIT_HOOK.md`.
+`/commit` stages the files and runs that command. Git hooks are not version-controlled, so after upgrading run `devos update` or `.agents/scripts/install-hooks.sh` to refresh them. Details: [templates/docs/PRE_COMMIT_HOOK.md](templates/docs/PRE_COMMIT_HOOK.md), installed into fresh projects as `docs/PRE_COMMIT_HOOK.md`.
 
 ### Known limits
 
 - The PreToolUse hook is a guard, not a sandbox. It parses command text, so `bash script.sh`, `python -c ...` and other interpreters running a file or string are not inspected. The git hooks and `commit.sh` are the backstop for commits; nothing backstops an arbitrary destructive script.
 - The `DEVOS_COMMIT_APPROVED` token stops accidental raw commits by humans. It is not a security boundary against a human, who can export it by hand.
-- Runtime hooks are wired for Claude Code only. In other harnesses the rules arrive as instructions, and `commit.sh` plus the git hooks are the enforced part.
+- The hooks run live-tested in Claude Code and OpenCode. For Codex, Cursor and Antigravity they are built from the vendors' documentation and tested against recorded inputs, not against the running tool.
 - Escape hatches exist for humans (`DEVOS_DESTRUCTIVE_APPROVED`, `DEVOS_SOLO_APPROVED` and the opt-outs above). They are read from the hook's environment, never from command text.
+
+---
+
+## Guides
+
+### Design from real references
+
+`/design` starts with research. The UI Designer looks in `design-refs/input/` for your own screenshots and links, captures live products in the same field, and searches Pinterest, Dribbble, Google Images and other galleries. You get `design-refs/board.html` with three directions and pick one. `DESIGN.md` is written from that pick, with a table of what each reference taught.
+
+It needs Playwright with a browser; without it the agent tells you the options. Some galleries refuse automated visits. The agent never logs in or gets around that; it reports the refusal and uses another source. `design-refs/` stays out of git.
+
+### Trust and data
+
+```bash
+devos check --advisories      # known critical and high holes in your lockfiles
+devos skill audit --trust     # skills or MCP servers that changed since you reviewed them
+devos remotes                 # where agents may push
+devos telemetry actions       # what agents ran here, kept on this machine
+```
+
+`--advisories` sends package names and versions to GitHub, nothing else. An agent that installs a skill can only put it in `.agents/quarantine/`; you release it with `devos skill trust <name>`.
+
+### Autonomous runs with a limit
+
+```bash
+devos auto --exec --budget tokens=2m "a booking app for barbers"
+devos auto --resume --exec --grant "Bash(npm test *)"
+```
+
+The run pauses at the budget, or when a stage needs a permission you did not grant. The checkpoint is in `docs/CURRENT_STATE.md`. The limit is checked while a stage runs, so a budget smaller than one stage never finishes that stage.
+
+`devos cascade init` turns on the cost cascade: a cheap model does the work, a read-only judge scores it from 1 to 5, and a stronger model redoes it once when the score is under 3. `devos cascade status` shows what it saved, or cost.
+
+### Security review of the whole repository
+
+`devos secure --full` splits the code into units, reviews each one read-only, and then makes a verifier rebuild every finding as a path through the code. The program checks each quoted line against the file. Findings that cannot be rebuilt are listed separately with the reason. Start with `--dry-run` to see the units, because every unit costs tokens. The report goes to `docs/reports/`.
+
+### Comparing agent CLIs
+
+`devos benchmark --harness claude,codex` runs the same small tasks in each installed CLI and checks the results with a script.
+
+- **Passed** comes first. A cheap run that fails is not cheap.
+- **Tokens** include cached input where the CLI reports it, so compare them only between runs of the same CLI and model, or with care.
+- **Time** covers the whole CLI call, start-up included.
+- The tasks are few and small. A difference of one task is noise.
+
+### Codebase map (optional)
+
+`devos init --with-graft` or `devos pack add graft` adds [Graft](https://github.com/NanoNets/Graft), a local map of the code that agents ask before reading files. It needs Node 20.16+ or 22.3+ and takes about 225 MB in the npm cache. Dev-OS pins the version and turns its telemetry off. Graft writes a small `~/.trail/install.json` in your home folder. Remove it with `devos pack remove graft`.
+
+### Recorded demos
+
+![Setting up Dev-OS in a project](docs/demos/out/setup.gif)
+
+`devos record docs/demos/setup.tape` renders a demo like this one with [vhs](https://github.com/charmbracelet/vhs), which you install yourself.
 
 ---
 
 ## Skills and packs
 
-Skills live in `.agents/skills/<name>/SKILL.md` and are grouped into packs in `.agents/packs.json`. `init` installs the `core` pack plus the pack for your stack; `--all-skills` installs everything. The repository currently ships 53 skills.
+Skills live in `.agents/skills/<name>/SKILL.md` and are grouped into packs in `.agents/packs.json`. `init` installs the `core` pack plus the pack for your stack; `--all-skills` installs everything. The repository currently ships 55 skills.
 
 | Kind | Packs |
 |---|---|
-| Core (always installed) | `core`: brainstorming, writing-plans, spec-driven, grill-me, autonomous-sdlc, humanizer, anti-ai-ui, task-board, shared-memory, git-ops, code-reviewer, qa, security-review, telemetry and others |
+| Core (always installed) | `core`: brainstorming, writing-plans, spec-driven, grill-me, autonomous-sdlc, humanizer, design-research, anti-ai-ui, task-board, shared-memory, git-ops, code-reviewer, qa, security-review, telemetry and others |
 | Stack | `nextjs`, `laravel`, `python`, `mobile` |
-| Optional | `agentic`, `creative`, `design-data`, `codex`, `google-adk`, `growth`, `web-tools` |
+| Optional | `agentic`, `creative`, `design-data`, `codex`, `google-adk`, `growth`, `web-tools`, `graft` |
 | Maintainer | `maintainer`: the telemetry and eval-engineer agents, `/eval`, `/telemetry`, and the `eval-harness` and `workflow-metrics` skills |
 
 ```bash
@@ -416,7 +487,7 @@ Dev-OS also ships as a Claude Code plugin with the default agents, the commands,
 /plugin install devos@olives-devos
 ```
 
-This needs `@olives/devos` 5.3.0 published to npm, because the marketplace entry in `.claude-plugin/marketplace.json` uses a `command` source that builds the pinned version on your machine. That source type needs Claude Code v2.1.229 or later. The install shows you the build command and asks you to accept it before running anything, and Claude Code re-runs it once per session (the pinned version is cached under `~/.devos/claude-plugin/`). The plugin's hooks only act in projects that have been set up with `devos init` (they look for `.agents/manifest.json`); in any other repository they do nothing. To build the plugin locally instead:
+This needs `@olives/devos` 5.4.0 published to npm, because the marketplace entry in `.claude-plugin/marketplace.json` uses a `command` source that builds the pinned version on your machine. That source type needs Claude Code v2.1.229 or later. The install shows you the build command and asks you to accept it before running anything, and Claude Code re-runs it once per session (the pinned version is cached under `~/.devos/claude-plugin/`). The plugin's hooks only act in projects that have been set up with `devos init` (they look for `.agents/manifest.json`); in any other repository they do nothing. To build the plugin locally instead:
 
 ```bash
 devos build-plugin --out dist/claude-plugin
@@ -455,8 +526,8 @@ Run `devos scaffold` to recreate missing state files, and `devos memory doctor` 
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `[ FAIL ]` "Direct 'git commit' is disabled" | Raw `git commit` | Run `.agents/scripts/commit.sh` from your own terminal |
-| `commit.sh` refuses in an agent session | An agent-shell variable is set | Expected. Commit from a separate terminal |
+| `[ FAIL ]` "Direct 'git commit' is disabled" | Raw `git commit` | Run `devos commit` |
+| `commit.sh` refuses in an agent session | The agent ran it without `--agent` | Ask the agent to commit through `/commit`, or run `devos commit` yourself |
 | Secret scan blocks the commit | A key is staged | Remove it, read it from `process.env`, and revoke the key with the provider |
 | UI edit blocked by the Design Gate | No `DESIGN.md` at the project root | Run `/design`, or let the UI Designer write it |
 | Code edit blocked by the Orchestration Gate | `guided` or `auto` mode with no active task | Declare an `[ IN_PROGRESS ]` task with an `Assignee:` in `docs/TASK_BOARD.md`, or switch with `devos mode interactive` |

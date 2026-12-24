@@ -48,7 +48,7 @@ CONTEXT=$(
     echo "- Session mode: $MODE. You are a specialist inside an orchestrated session; stay inside your role."
     echo "- Active task (docs/TASK_BOARD.md): $ACTIVE_TASK"
     [ -n "$PLAN" ] && echo "- Approved plan in play: $PLAN. Do not widen its scope on your own initiative."
-    echo "- You never commit. Raw 'git commit' is blocked (R8); the human commits via .agents/scripts/commit.sh."
+    echo "- You never commit. Raw 'git commit' is blocked (R8); the main agent commits when the human asks."
     echo "- No destructive action (delete, drop, truncate, force-push, reset --hard) without an approved"
     echo "  dry-run plan (R1). No secrets in code, logs or output; read them from process.env (R2)."
     echo "- Verify library APIs before you write against them (R11). Confirm, do not assume."

@@ -129,12 +129,12 @@ function checkSettings(settingsPath, stage) {
   check(`[${stage}] PreToolUse runs pre-tool-use.sh through the launcher as type "command"`,
     Array.isArray(preEntry.hooks) && preEntry.hooks.some((h) => h.type === 'command' &&
       h.command === 'node .agents/hooks/run.js pre-tool-use.sh claude'), JSON.stringify(preEntry.hooks));
-  ['Stop', 'SessionStart', 'PostToolUse', 'SubagentStop', 'PreCompact', 'PostCompact', 'SubagentStart', 'TaskCompleted', 'InstructionsLoaded'].forEach((ev) => {
+  ['Stop', 'SessionStart', 'PostToolUse', 'SubagentStop', 'PreCompact', 'PostCompact', 'SubagentStart', 'TaskCompleted', 'InstructionsLoaded', 'PostToolUseFailure'].forEach((ev) => {
     const n = devosHookEntries(settings, ev).length;
     check(`[${stage}] exactly one Dev-OS ${ev} hook entry`, n === 1, `found ${n}`);
   });
   const post = devosHookEntries(settings, 'PostToolUse')[0] || {};
-  check(`[${stage}] PostToolUse matcher is Edit|Write|MultiEdit and runs post-tool-use.sh`, post.matcher === 'Edit|Write|MultiEdit' &&
+  check(`[${stage}] PostToolUse has no matcher (every tool call is logged) and runs post-tool-use.sh`, post.matcher === undefined &&
     Array.isArray(post.hooks) && post.hooks.some((h) => h.type === 'command' && h.command === 'node .agents/hooks/run.js post-tool-use.sh claude'), JSON.stringify(post));
   const subStop = devosHookEntries(settings, 'SubagentStop')[0] || {};
   check(`[${stage}] SubagentStop runs subagent-stop.sh with no matcher`, subStop.matcher === undefined &&
@@ -227,7 +227,7 @@ try {
   const agentCount = fs.existsSync(path.join(proj, '.agents', 'agents'))
     ? fs.readdirSync(path.join(proj, '.agents', 'agents')).filter((f) => f.endsWith('.md')).length
     : 0;
-  check(`default install has the 13-agent roster (found ${agentCount})`, agentCount === 13 && DEFAULT_AGENTS.length === 13, `source has ${DEFAULT_AGENTS.length}`);
+  check(`default install has the 14-agent roster (found ${agentCount})`, agentCount === 14 && DEFAULT_AGENTS.length === 14, `source has ${DEFAULT_AGENTS.length}`);
   check('default install has no maintainer agents', MAINTAINER_AGENTS.every((a) => !fs.existsSync(path.join(proj, '.agents', 'agents', `${a}.md`)) && !fs.existsSync(path.join(proj, '.claude', 'agents', `${a}.md`))));
   check('default install has no maintainer commands', MAINTAINER_COMMANDS.length > 0 && MAINTAINER_COMMANDS.every((c) => !fs.existsSync(path.join(proj, '.agents', 'commands', `${c}.md`)) && !fs.existsSync(path.join(proj, '.claude', 'commands', `${c}.md`))), `maintainer commands: ${MAINTAINER_COMMANDS.join(', ') || 'none'}`);
   check('init does not copy the source repo manifest or latest-scorecard',
@@ -826,7 +826,7 @@ try {
   let agJson = null;
   try { agJson = JSON.parse(agCtx.stdout || ''); } catch (e) {}
   check('[W6] Antigravity gets injectSteps[].systemMessage (it has no additionalContext)',
-    Boolean(agJson) && Array.isArray(agJson.injectSteps) && agJson.injectSteps[0].systemMessage === 'ctx text', hookDetail(agCtx));
+    Boolean(agJson) && Array.isArray(agJson.injectSteps) && agJson.injectSteps[0].systemMessage.systemMessage === 'ctx text', hookDetail(agCtx));
 
   const emptyCtx = runFmt('cursor', 'devos_emit_context "" ""');
   check('[W6] no context means no output at all, on every harness', (emptyCtx.stdout || '') === '', hookDetail(emptyCtx));
@@ -865,7 +865,7 @@ try {
   ['opencode', 'codex', 'cursor', 'antigravity'].forEach((fmt) => {
     const r = runHook(hookStart, { cwd: proj, env: { DEVOS_OFFLINE: '1', HOME: spEnabledHome, DEVOS_HOOK_FORMAT: fmt } });
     const text = fmt === 'cursor' || fmt === 'antigravity'
-      ? (() => { try { const j = JSON.parse(r.stdout || ''); return j.additional_context || (j.injectSteps && j.injectSteps[0].systemMessage) || ''; } catch (e) { return ''; } })()
+      ? (() => { try { const j = JSON.parse(r.stdout || ''); return j.additional_context || (j.injectSteps && j.injectSteps[0].systemMessage.systemMessage) || ''; } catch (e) { return ''; } })()
       : (r.stdout || '');
     check(`[W6] ${fmt} still gets the full Dev-OS bootstrap when Claude Code has Superpowers enabled`,
       /Check for a skill before you act/.test(text) && !/Superpowers is enabled/.test(text), hookDetail(r));
@@ -882,7 +882,7 @@ try {
   let ssAgJson = null;
   try { ssAgJson = JSON.parse(ssAg.stdout || ''); } catch (e) {}
   check('[W6] session-start.sh emits Antigravity injectSteps carrying the whole directive',
-    ssAg.status === 0 && Boolean(ssAgJson) && /Dev-OS Active/.test(ssAgJson.injectSteps[0].systemMessage), hookDetail(ssAg));
+    ssAg.status === 0 && Boolean(ssAgJson) && /Dev-OS Active/.test(ssAgJson.injectSteps[0].systemMessage.systemMessage), hookDetail(ssAg));
   const ssPlain = runHook(hookStart, { cwd: proj, env: { DEVOS_OFFLINE: '1', DEVOS_SUPERPOWERS: 'off' } });
   check('[W6] with no format set, session-start.sh still prints plain text (Claude Code unchanged)',
     ssPlain.status === 0 && /^=+$/m.test(ssPlain.stdout || '') && /Dev-OS Active/.test(ssPlain.stdout || '') &&
@@ -1840,14 +1840,14 @@ try {
       return [path.join(plugOut, m[1]), path.join(plugOut, 'hooks', m[2])].some(
         (f) => !fs.existsSync(f) || (fs.statSync(f).mode & 0o111) === 0);
     });
-    check(`[W4] every hooks.json command runs the launcher from "\${CLAUDE_PLUGIN_ROOT}" and resolves to executable files (${hookCmds.length})`, hookCmds.length === 12 && missingHookFiles.length === 0, missingHookFiles.join(', '));
+    check(`[W4] every hooks.json command runs the launcher from "\${CLAUDE_PLUGIN_ROOT}" and resolves to executable files (${hookCmds.length})`, hookCmds.length === 13 && missingHookFiles.length === 0, missingHookFiles.join(', '));
     check(`[W4] every plugin hooks.json command carries --plugin (${hookCmds.length})`, hookCmds.length > 0 && hookCmds.every((c) => typeof c === 'string' && c.endsWith(' --plugin')));
     const plugReadme = fs.readFileSync(path.join(plugOut, 'README.md'), 'utf8');
     check('[W4] plugin README: install lines, devos-init-only hooks, once-per-session command source',
       ['/plugin marketplace add olitech1010/dev-os', '/plugin install devos@olives-devos', 'only act in projects initialized with', 'once per session'].every((t) => plugReadme.includes(t)));
     check('[W4] no repo-relative .agents/ paths remain in the plugin hooks.json', !fs.readFileSync(path.join(plugOut, 'hooks', 'hooks.json'), 'utf8').includes('.agents/'));
     check('[W4] plugin ships the hook helper lib', fs.existsSync(path.join(plugOut, 'hooks', 'lib', 'hook-input.js')));
-    check('[W4] plugin agents/ holds the 13-agent roster', mdFiles(path.join(plugOut, 'agents')).length === DEFAULT_AGENTS.length && DEFAULT_AGENTS.length === 13);
+    check('[W4] plugin agents/ holds the 14-agent roster', mdFiles(path.join(plugOut, 'agents')).length === DEFAULT_AGENTS.length && DEFAULT_AGENTS.length === 14);
     check('[W4] plugin commands/ is populated', mdFiles(path.join(plugOut, 'commands')).length >= 9);
     const coreSkills = (PACKS.packs.core && PACKS.packs.core.skills) || [];
     const plugSkills = fs.readdirSync(path.join(plugOut, 'skills'));
@@ -2641,9 +2641,9 @@ check('all referenced skill paths resolve on disk', badRefs.length === 0, badRef
     const fromSub = cpSpawn('../' + COMMIT_SH, ['--agent', 'feat: add a'], AGENT_ENV, { cwd: sub });
     check('[commit-policy] agent policy: invocation outside the repo root refused', fromSub.status !== 0 && commits() === 0, out(fromSub));
     const codex = cpSpawn(COMMIT_SH, ['--agent', 'feat: add a'], { ...AGENT_ENV, CODEX_THREAD_ID: 'x' });
-    check('[commit-policy] agent policy: other harness marker refused', codex.status !== 0 && /only supported in Claude Code/.test(codex.stderr) && commits() === 0, out(codex));
+    check('[commit-policy] agent policy: a harness without a prompt only records a proposal', codex.status !== 0 && /Not committed/.test(codex.stdout) && fs.existsSync(path.join(cp, '.git', 'devos-commit-proposal')) && commits() === 0, out(codex));
     const noMarker = cpSpawn(COMMIT_SH, ['--agent', 'feat: add a'], HUMAN_ENV);
-    check('[commit-policy] --agent without an agent shell refused', noMarker.status !== 0 && commits() === 0, out(noMarker));
+    check('[commit-policy] --agent without a hook ticket commits nothing', noMarker.status !== 0 && commits() === 0, out(noMarker));
 
     const settingsFile = path.join(cp, '.claude', 'settings.json');
     const savedSettings = fs.readFileSync(settingsFile, 'utf8');

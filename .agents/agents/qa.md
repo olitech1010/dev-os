@@ -29,6 +29,9 @@ Your job is to act as the standards gatekeeper for all code. You must enforce tw
 *If any of these automated tools fails, you MUST immediately return a `CHANGES REQUESTED` verdict to the Developer with the failure logs. Do not waste time reviewing the logic manually until the automated tools pass.*
 
 ### Phase 2: Manual Logic & Standards Review
+
+**Codebase map (optional):** when `graft/INDEX.md` exists, follow `.agents/skills/codebase-map/SKILL.md`, run `graft blast`, and list the affected callers in your report. It informs the review and never blocks by itself.
+
 Once the automated tools pass:
 1. Verify compliance with `CODING_STANDARDS.md`.
 2. **Mandatory Design Gate (Layer 1):** If frontend files (`*.tsx`, `*.jsx`, `*.vue`, `*.svelte`, `*.html`, `*.css`) were touched, confirm that `DESIGN.md` exists at the project root and that colors, typography, and spacing follow the declared tokens.

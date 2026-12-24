@@ -9,6 +9,7 @@
     "project": "",
     "workflow": "devos-on-devos"
   },
+  "currentMilestone": "",
   "completedMilestones": [],
   "upcomingMilestones": [],
   "blockers": [],

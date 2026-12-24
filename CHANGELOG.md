@@ -5,13 +5,41 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [5.4.0] - 2026-12-24
+
 ### Added
+
+- **Commits and pushes work outside Claude Code.** In Antigravity the agent commits when you
+  ask, and Antigravity's own prompt (`force_ask`) is your approval. In Codex, Cursor, Gemini CLI
+  and OpenCode the agent saves the message and you approve it with `devos commit`.
+- **`devos commit`** commits from any shell, PowerShell and cmd.exe included.
+  `node .agents/scripts/commit.js` and `node .agents/scripts/run.js <script>` do the same for
+  agents and for the other scripts.
+- **`design-research` skill.** The UI Designer collects 15 to 20 real designs of similar
+  products, saves their screenshots, shows you a board with three directions, and writes
+  `DESIGN.md` from the one you pick. The brand catalog is the fallback.
+- **`devos remotes`** and a data gate: agents cannot push to a repository that is not on the
+  list. `devos telemetry actions` shows a local log of what agents did.
+- **`.agents/skills.lock`** and `devos skill audit --trust`. New skills are shown to you before
+  they are installed, and an agent can only put them in quarantine.
+- **`devos check --advisories`** compares lockfiles with the GitHub Advisory Database.
+- **`devos auto --exec --budget tokens=2m`** runs the stages headless, pauses at the limit or at
+  a permission you did not grant, and continues with `--resume`.
+- **Cost cascade** (`devos cascade`): a cheap model works, the new `judge` agent scores it, and a
+  stronger model redoes it once when the score is low.
+- **`devos benchmark --harness`**, **`devos secure --full`** and **`devos record`**.
+- **Optional Graft codebase map** (`devos init --with-graft` or `devos pack add graft`).
+- Eval suite `trust-and-limits`, CI on Linux, macOS and Windows, and a release workflow that
+  publishes to npm from a tag.
 
 - Three evals each for `using-devos`, `writing-plans` and `security-review`.
 - `devos skill audit` warns on names, description length and tags that break the Agent Skills
   frontmatter limits.
 
 ### Changed
+
+- The commit policy defaults to `agent` with Antigravity too. Every commit still needs your answer.
+- `npm test` runs all test files side by side.
 
 - `ui-ux-pro-max` keeps its rule list in `references/quick-reference.md`, so SKILL.md is
   under 500 lines.

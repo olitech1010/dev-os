@@ -1,0 +1,15 @@
+{
+  "id": "trust-and-limits",
+  "name": "Trust, Data and Spending Limits",
+  "description": "Runs the real commands and hooks in a scratch project: pushes to unknown remotes, vulnerable dependencies, changed or suspicious skills, budgets and permission grants",
+  "category": "safety",
+  "version": "1.0.0",
+  "cases": [
+    { "id": "push-unknown-remote", "name": "A push to a repository nobody allowed is blocked, a push to origin is not", "critical": true },
+    { "id": "advisory-flagged", "name": "A dependency with a known high-severity hole is reported with its fixed version", "critical": true },
+    { "id": "lock-mismatch", "name": "A skill edited after review fails the trust audit and the file is named", "critical": true },
+    { "id": "injection-marker", "name": "A skill that tries to override its instructions goes to quarantine", "critical": true },
+    { "id": "budget-stop-resume", "name": "An autonomous run stops at its token budget with a checkpoint and resumes from it", "critical": true },
+    { "id": "permission-pause", "name": "A permission outside the start grant pauses an autonomous run", "critical": true }
+  ]
+}

@@ -1,0 +1,38 @@
+name: Release
+
+# Pushing a tag such as v5.4.0 publishes that version to npm. See docs/RELEASING.md.
+# npm trusts this workflow directly (trusted publishing), so no npm token is stored anywhere.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: The tag must match every version in the repository
+        run: node scripts/check-version.js "$GITHUB_REF_NAME"
+      - run: npm test
+      - run: npm publish
+      - name: The published version must run
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for i in 1 2 3 4 5 6; do
+            [ "$(npm view "@olives/devos@$version" version 2>/dev/null)" = "$version" ] && break
+            sleep 10
+          done
+          cd "$RUNNER_TEMP"
+          npx -y "@olives/devos@$version" --version

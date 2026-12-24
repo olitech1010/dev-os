@@ -82,7 +82,7 @@ flowchart LR
     Hook -- Fail --> Reject
 ```
 
-Agent shells (`CLAUDECODE`, `GEMINI_CLI`, `CODEX_*`, `CURSOR_AGENT`, `AI_AGENT`, and related markers) can never commit: `commit.sh`, the `pre-commit` hook, and the `pre-merge-commit` hook all refuse them. Headless commits (`DEVOS_HEADLESS_COMMIT=1`) work only with `CI=true`, in pipelines. Existing projects re-run `.agents/scripts/install-hooks.sh` (or `devos update`) to get the current hooks. Details: [PRE_COMMIT_HOOK.md](PRE_COMMIT_HOOK.md).
+Agent shells (`CLAUDECODE`, `GEMINI_CLI`, `CODEX_*`, `CURSOR_AGENT`, `AI_AGENT`, and related markers) cannot commit without a human approval. In Claude Code and Antigravity the human approves the commit in the prompt; in other harnesses the agent only saves a proposed message, and the human runs `devos commit`. Headless commits (`DEVOS_HEADLESS_COMMIT=1`) work only with `CI=true`, in pipelines. Existing projects re-run `.agents/scripts/install-hooks.sh` (or `devos update`) to get the current hooks. Details: [PRE_COMMIT_HOOK.md](PRE_COMMIT_HOOK.md).
 
 ### Memory System Architecture
 

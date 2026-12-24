@@ -34,6 +34,8 @@ The Skills CLI (`npx skills`) is the package manager for the open agent skills e
 
 **Browse skills at:** https://skills.sh/
 
+**In a Dev-OS project, install with `devos skill add <owner/repo>`, not `npx skills add`.** It shows the source and scripts, scans for injection markers, records the hash in `.agents/skills.lock`, and quarantines the skill until the human runs `devos skill trust <name>`.
+
 ## How to Help Users Find Skills
 
 ### Step 1: Understand What They Need
