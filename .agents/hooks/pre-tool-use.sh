@@ -150,7 +150,7 @@ fallback_reason() {
         || printf '%s' "$FB" | grep -Eq "${B}(bash|sh|zsh|dash|ksh|source|eval|\.)[[:space:]]+[^;&|]*commit\.sh"; then
         echo "commit.sh run in a non-canonical form"; return 0
     fi
-    if printf '%s' "$FB" | grep -Eq '\.claude/settings|\.agents/(manifest\.json|hooks/)|devos[^;&|]*[[:space:]](commit-policy|skill[[:space:]]+trust)'; then
+    if printf '%s' "$FB" | grep -Eq '\.claude/settings|\.agents/(manifest\.json|hooks/)|devos[^;&|]*[[:space:]](commit-policy|skill[[:space:]]+trust|simple[[:space:]]+on|(init|setup)[^;&|]*--simple)'; then
         echo "Dev-OS hooks or harness settings"; return 0
     fi
     if printf '%s' "$FB" | grep -Eq 'devos-(trivial-budget|session-stamp|commit-ticket|commit-grant)|\.agents/config\.json|\.git/(worktrees/[^/]+/)?(devos-|hooks/)'; then
@@ -628,7 +628,9 @@ fi
 if [ -n "$CODE_HIT" ]; then
     ORCH_ENFORCED="0"
     if [ "$DEVOS_ENFORCE_ORCHESTRATOR" = "1" ]; then ORCH_ENFORCED="1"; fi
-    if [ -f ".agents/memory/session.json" ] && grep -Eq '"delegationRequired"[[:space:]]*:[[:space:]]*true' .agents/memory/session.json; then
+    # The simple setup has one agent, so a session lock does not require delegation there.
+    if [ -f ".agents/memory/session.json" ] && grep -Eq '"delegationRequired"[[:space:]]*:[[:space:]]*true' .agents/memory/session.json \
+        && ! { command -v devos_simple >/dev/null 2>&1 && devos_simple; }; then
         ORCH_ENFORCED="1"
     fi
 

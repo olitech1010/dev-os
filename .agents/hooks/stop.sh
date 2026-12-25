@@ -61,6 +61,9 @@ else
 fi
 [ -n "$CHANGED" ] || exit 0
 
+# The simple setup keeps no state file.
+command -v devos_simple >/dev/null 2>&1 && devos_simple && exit 0
+
 STATE_FILE="docs/CURRENT_STATE.md"
 STAMP=$(git rev-parse --git-path devos-session-stamp 2>/dev/null)
 CODE_CHANGED=""

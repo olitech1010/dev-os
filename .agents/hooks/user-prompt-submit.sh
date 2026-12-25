@@ -32,6 +32,12 @@ if [ -n "$CLAUDE_PROJECT_DIR" ] && [ -d "$CLAUDE_PROJECT_DIR" ]; then
     cd "$CLAUDE_PROJECT_DIR" 2>/dev/null || true
 fi
 
+# Simple setup: the short rules in AGENTS.md are enough; nothing is re-injected.
+if command -v devos_simple >/dev/null 2>&1 && devos_simple; then
+    devos_flush_context ""
+    exit 0
+fi
+
 SESSION_FILE=".agents/memory/session.json"
 MODE="interactive"
 LOCKED="true"

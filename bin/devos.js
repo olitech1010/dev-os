@@ -118,7 +118,8 @@ const BOOL_FLAGS = {
   '--trust': ['trust', true],
   '--full': ['full', true],
   '--exec': ['exec', true],
-  '--with-graft': ['withGraft', true]
+  '--with-graft': ['withGraft', true],
+  '--simple': ['simple', true]
 };
 
 const VALUE_FLAGS = {
@@ -174,7 +175,7 @@ function parseArgs(args, options = {}) {
     pick: null,
     top: null,
     category: null,
-    advisories: false, strict: false, trust: false, full: false, exec: false, withGraft: false,
+    advisories: false, simple: false, strict: false, trust: false, full: false, exec: false, withGraft: false,
     since: null, budget: null, grant: null, complete: null, model: null, limit: null,
     // SDLC pipeline runner flags
     status: false,
@@ -286,6 +287,8 @@ function printHelp() {
   console.log(`  ${colors.green}commit-policy${colors.reset}        Who may commit: status | agent (default with Claude Code and Antigravity: the agent commits, you approve each one) | human`);
   console.log(`  ${colors.green}commit${colors.reset}               Commit the staged changes yourself, in any shell (shows the message an agent proposed)`);
   console.log(`  ${colors.green}remotes${colors.reset}              Which git remotes agents may push to: list | allow <url> | remove <url>`);
+  console.log(`  ${colors.green}simple${colors.reset}               Setup for quick projects (status | on | off): one agent, short rules, same safety gates`);
+  console.log(`  ${colors.green}ship${colors.reset}                 Check the project before going live: exposed secrets, open database tables [--json] [--strict]`);
   console.log(`  ${colors.green}mode${colors.reset}                 Inspect or switch the locked session mode (status, <mode>, lock, unlock)`);
   console.log(`  ${colors.green}scaffold${colors.reset}            Regenerate missing state scaffolds from templates (CURRENT_STATE, TASK_BOARD, LESSONS, context.json)`);
   console.log(`  ${colors.green}doctor${colors.reset}, ${colors.green}check${colors.reset}      Diagnose setup, hooks, memory vault, task board, and health`);
@@ -323,6 +326,7 @@ function printHelp() {
   console.log(`  ${colors.cyan}--all-harnesses${colors.reset}       Generate configurations for all supported AI harnesses`);
   console.log(`  ${colors.cyan}--all-skills${colors.reset}          Install all skills instead of lean stack pack`);
   console.log(`  ${colors.cyan}--skills${colors.reset}              Third-party skills are never auto-updated (see devos skill add)`);
+  console.log(`  ${colors.cyan}--simple${colors.reset}             init: simple setup, one agent and no task board or planning steps (see 'devos simple')`);
   console.log(`  ${colors.cyan}--with-graft${colors.reset}          init: add the optional Graft codebase map (about 225 MB, never on by default)`);
   console.log(`  ${colors.cyan}--no-hooks${colors.reset}            Skip wiring runtime lifecycle hooks (.claude/settings.json) and the pre-commit gate`);
   console.log(`  ${colors.cyan}--install-gitleaks${colors.reset}    Install/upgrade Gitleaks via .agents/scripts/install-hooks.sh (default: detect only)`);
@@ -342,6 +346,7 @@ function printHelp() {
   console.log(`${colors.bold}EXAMPLES${colors.reset}`);
   console.log(`  $ ${colors.cyan}npx @olives/devos init${colors.reset}`);
   console.log(`  $ ${colors.cyan}npx @olives/devos init --stack nextjs --existing${colors.reset}`);
+  console.log(`  $ ${colors.cyan}npx @olives/devos init --simple${colors.reset}`);
   console.log(`  $ ${colors.cyan}npx @olives/devos pack list${colors.reset}`);
   console.log(`  $ ${colors.cyan}npx @olives/devos memory handoff${colors.reset}`);
   console.log(`  $ ${colors.cyan}npx @olives/devos design match "issue tracker dark mode"${colors.reset}`);
@@ -1435,6 +1440,14 @@ function printMigrationDetails(r) {
   r.skillsBackedUp.forEach((s) => console.log(`${colors.yellow}[ WARN ] customized skill backed up before retiring: ${s}${colors.reset}`));
 }
 
+// The simple setup (manifest "setup": "simple"): one agent, a short instruction block and only
+// these commands. The safety gates and the design gate are the same as in the full setup.
+const SIMPLE_COMMANDS = ['design', 'redesign', 'fix', 'review', 'verify', 'ship', 'commit', 'deploy'];
+
+function isSimpleSetup(targetDir) {
+  return readManifestLenient(path.join(targetDir, '.agents')).setup === 'simple';
+}
+
 function generateClaudeCommands(destAgents, destClaude, written, guard) {
   const srcCommands = path.join(destAgents, 'commands');
   const outDir = path.join(destClaude, 'commands');
@@ -1442,8 +1455,10 @@ function generateClaudeCommands(destAgents, destClaude, written, guard) {
   fs.mkdirSync(outDir, { recursive: true });
 
   let count = 0;
+  const simple = isSimpleSetup(path.dirname(destAgents));
   fs.readdirSync(srcCommands).forEach((file) => {
     if (!file.endsWith('.md') || file === 'README.md') return;
+    if (simple && !SIMPLE_COMMANDS.includes(file.replace(/\.md$/, ''))) return;
     const raw = fs.readFileSync(path.join(srcCommands, file), 'utf8');
     const { data, body } = parseFrontmatter(raw);
     const fileStem = file.replace(/\.md$/, '');
@@ -1465,7 +1480,7 @@ function generateClaudeCommands(destAgents, destClaude, written, guard) {
     if (argHint) header.push(`argument-hint: ${yamlScalar(argHint)}`);
     header.push('---');
 
-    const out = [...header, '', body.trim(), '', ...commandRouting(agent, triage, workflow)].join('\n');
+    const out = [...header, '', body.trim(), '', ...commandRouting(agent, triage, workflow, simple)].join('\n');
 
     const outPath = path.join(outDir, `${name}.md`);
     if (guard && !guard.allow(outPath, out)) return; // user content kept in place
@@ -1476,7 +1491,16 @@ function generateClaudeCommands(destAgents, destClaude, written, guard) {
   return count;
 }
 
-function commandRouting(agent, triage, workflow) {
+function commandRouting(agent, triage, workflow, simple) {
+  if (simple) {
+    return [
+      '## Simple setup',
+      '',
+      '- Do every step yourself. Do not delegate to other agents, and skip the task board, plan files and state files.',
+      '- The safety rules in `AGENTS.md` still apply, including commit approval (`.agents/scripts/commit.sh`).',
+      ''
+    ];
+  }
   return [
     '## Dev-OS Routing',
     '',
@@ -1494,7 +1518,7 @@ function commandRouting(agent, triage, workflow) {
 // main commands are also written there as `devos-<name>` skills. OpenCode reads command files
 // from .opencode/commands/ (https://opencode.ai/docs/commands/). Claude Code has the real
 // slash commands, so these skills are never linked into .claude/skills/.
-const MAIN_COMMANDS = ['auto', 'fix', 'design', 'redesign', 'review', 'test', 'refactor', 'secure', 'research', 'spec', 'deploy', 'commit'];
+const MAIN_COMMANDS = ['auto', 'fix', 'design', 'redesign', 'review', 'verify', 'ship', 'test', 'refactor', 'secure', 'research', 'spec', 'deploy', 'commit'];
 const COMMAND_SKILL_MARKER = '<!-- devos-command-skill -->';
 const SKILL_HARNESSES = ['cursor', 'antigravity', 'codex', 'agents'];
 
@@ -1516,7 +1540,8 @@ function readCommand(destAgents, name) {
   return {
     body: body.trim(),
     description: (typeof data.description === 'string' && data.description.trim()) || `Dev-OS ${name} command`,
-    routing: commandRouting(AGENT_ALIASES[declared] || declared, data.triage_level || 'STANDARD', data.workflow || 'standard')
+    routing: commandRouting(AGENT_ALIASES[declared] || declared, data.triage_level || 'STANDARD', data.workflow || 'standard',
+      isSimpleSetup(path.dirname(destAgents)))
   };
 }
 
@@ -1540,7 +1565,7 @@ function commandSkillContent(agentsDir, name) {
 
 function generateCommandSkills(targetDir, ctx) {
   let count = 0;
-  MAIN_COMMANDS.forEach((name) => {
+  (isSimpleSetup(targetDir) ? SIMPLE_COMMANDS : MAIN_COMMANDS).forEach((name) => {
     const content = commandSkillContent(path.join(targetDir, '.agents'), name);
     if (content && writeGeneratedFile(path.join(targetDir, '.agents', 'skills', `devos-${name}`, 'SKILL.md'), content, ctx)) count++;
   });
@@ -1551,7 +1576,8 @@ function generateOpenCodeCommands(targetDir, ctx) {
   const dir = path.join(targetDir, '.agents', 'commands');
   if (!fs.existsSync(dir)) return 0;
   let count = 0;
-  fs.readdirSync(dir).filter((f) => f.endsWith('.md') && f !== 'README.md').forEach((f) => {
+  const simple = isSimpleSetup(targetDir);
+  fs.readdirSync(dir).filter((f) => f.endsWith('.md') && f !== 'README.md' && (!simple || SIMPLE_COMMANDS.includes(f.slice(0, -3)))).forEach((f) => {
     const name = safeFileStem(f.replace(/\.md$/, ''), null);
     const cmd = name && readCommand(path.join(targetDir, '.agents'), name);
     if (!cmd) return;
@@ -1645,7 +1671,7 @@ function agentList(v) {
 function generateClaudeAgents(destAgents, destClaude, written, guard) {
   const srcAgents = path.join(destAgents, 'agents');
   const outDir = path.join(destClaude, 'agents');
-  if (!fs.existsSync(srcAgents)) return 0;
+  if (!fs.existsSync(srcAgents) || isSimpleSetup(path.dirname(destAgents))) return 0;
   fs.mkdirSync(outDir, { recursive: true });
 
   let count = 0;
@@ -1770,7 +1796,27 @@ function generateClaudeAgents(destAgents, destClaude, written, guard) {
 
 const AGENTS_MD_BUDGET = 32 * 1024; // Codex project_doc_max_bytes default
 
-function rootAgentsMdContent() {
+// Kept under 2 KB: this is all a simple project loads at the start of a session.
+function simpleAgentsMdContent() {
+  return [
+    '## Dev-OS (simple setup)',
+    '',
+    'You are the only agent. No subagents, task board, plan files or state files. This block outranks the orchestration rules in `.agents/`.',
+    '',
+    '- Build in small steps. Run the app and try the change before saying it works (`.agents/skills/verify-app`). Before going live run `npx @olives/devos ship`.',
+    '- Never delete data, files or git history without saying what will be lost and getting a yes.',
+    '- Never put secrets in code, logs or chat: use environment variables and keep `.env` out of git.',
+    '- Commit only when asked, with `.agents/scripts/commit.sh --agent "<message>"` (Windows: `node .agents/scripts/commit.js --agent "<message>"`); the person approves it. Push only when asked.',
+    '- Before building or restyling ANY UI, follow `.agents/skills/design-research`: show the person real designs, then write `DESIGN.md` with a `## References` section. Ask once about images, stock (default) or generated, suited to the audience. UI files are blocked until then.',
+    '- Check a library\'s real API before using it. Ask before adding a heavy dependency.',
+    '- Do not change `.agents/hooks/`, `.agents/scripts/`, `.agents/manifest.json` or harness settings.',
+    '',
+    'Only the person switches setups: `devos simple off` brings back the full team.'
+  ].join('\n');
+}
+
+function rootAgentsMdContent(targetDir) {
+  if (targetDir && isSimpleSetup(targetDir)) return simpleAgentsMdContent();
   return [
     '## Dev-OS — Multi-Agent Engineering OS',
     '',
@@ -1810,7 +1856,7 @@ function thinPointerContent(title, importLine, extra) {
 function generateRootAgentsMd(targetDir, ctx) {
   const filePath = path.join(targetDir, 'AGENTS.md');
   // 4.x never wrote a root AGENTS.md: a '# Dev-OS' heading there is the user's
-  const status = upsertManagedBlock(filePath, rootAgentsMdContent(), { targetDir, ctx, legacyReplace: false });
+  const status = upsertManagedBlock(filePath, rootAgentsMdContent(targetDir), { targetDir, ctx, legacyReplace: false });
   const size = fs.statSync(filePath).size;
   if (size > AGENTS_MD_BUDGET) {
     return `[ WARN ] AGENTS.md ${status}, but it is ${size} bytes; Codex reads only the first ${AGENTS_MD_BUDGET}`;
@@ -1819,7 +1865,7 @@ function generateRootAgentsMd(targetDir, ctx) {
 }
 
 function bootstrapClaudeMd(targetDir, ctx) {
-  const content = thinPointerContent('Claude Code', '@AGENTS.md', [
+  const content = thinPointerContent('Claude Code', '@AGENTS.md', isSimpleSetup(targetDir) ? [] : [
     '### Claude Code Tooling',
     '- Slash commands: `.claude/commands/`; subagents: `.claude/agents/` (generated from `.agents/`; refresh with `devos update`).',
     '- Skills: `.claude/skills/<name>` links to `.agents/skills/<name>`.'
@@ -2002,6 +2048,26 @@ function retireGeneratedFile(filePath, ctx, why, looksLegacy) {
   forgetGeneratedFile(ctx, filePath);
   ctx.notes.push({ level: 'info', msg: `removed ${rel} (${why}; backup: ${backup})` });
   return 'removed';
+}
+
+// Removes what the full setup generated and the simple one does not use. Only unedited Dev-OS
+// files go (backed up first); the sources in .agents/ stay, so `devos simple off` restores them.
+function retireForSimpleSetup(ctx) {
+  if (!isSimpleSetup(ctx.targetDir)) return;
+  const first = ctx.notes.length;
+  Object.keys((ctx.manifest && ctx.manifest.generatedFiles) || {}).forEach((rel) => {
+    const command = /^(?:\.claude\/commands|\.opencode\/commands)\/([^/]+)\.md$/.exec(rel) ||
+      /^\.agents\/skills\/devos-([^/]+)\/SKILL\.md$/.exec(rel);
+    if (!(command ? !SIMPLE_COMMANDS.includes(command[1]) : /^\.claude\/agents\/[^/]+\.md$/.test(rel))) return;
+    const file = path.join(ctx.targetDir, rel);
+    retireGeneratedFile(file, ctx, 'not used in the simple setup');
+    removeDirIfEmpty(path.dirname(file));
+  });
+  // One line instead of one per file; warnings about edited files stay.
+  const mine = ctx.notes.splice(first);
+  const removed = mine.filter((n) => n.level !== 'warn').length;
+  ctx.notes.push(...mine.filter((n) => n.level === 'warn'));
+  if (removed) ctx.notes.push({ level: 'info', msg: `removed ${removed} generated file(s) the simple setup does not use (backups in .agents/_backup/)` });
 }
 
 function generateCursorConfig(targetDir, ctx = harnessContext(targetDir)) {
@@ -2427,6 +2493,7 @@ function generateHarnessConfigs(targetDir, harnesses, ctx) {
   if (harnesses.has('antigravity') || harnesses.has('gemini')) done.push(`Antigravity/Gemini: ${generateAntigravityConfig(targetDir, ctx)}`);
   if (harnesses.has('codex')) done.push(`Codex: ${generateCodexConfig(targetDir, ctx)}`);
   if (targetDir !== TEMPLATE_DIR && SKILL_HARNESSES.some((h) => harnesses.has(h))) done.push(generateCommandSkills(targetDir, ctx));
+  if (targetDir !== TEMPLATE_DIR) retireForSimpleSetup(ctx);
   return done;
 }
 
@@ -3233,6 +3300,8 @@ function installSkillsAndPacks(srcAgents, destAgents, stack, allSkills, telemetr
 async function runInit(flags) {
   // Validate before anything is written or prompted
   const commitPolicy = flags.commitPolicy ? normalizeCommitPolicy(flags.commitPolicy) : null;
+  if (flags.simple && !isSimpleSetup(TARGET_DIR)) refuseSimpleFromAgent('devos init --simple');
+  const simple = flags.simple || isSimpleSetup(TARGET_DIR);
   if (!flags.quiet) printBanner();
 
   const insideSource = TEMPLATE_DIR === TARGET_DIR;
@@ -3316,6 +3385,7 @@ async function runInit(flags) {
       return `${packSummary.count} skills (packs: ${packSummary.packs.join(', ')})${kept}`;
     });
     warnCustomizedSkills(packSummary.customized, 'devos init');
+    if (simple) step('Choosing the simple setup', () => writeSetup(TARGET_DIR, 'simple'));
   }
 
   // Ensure telemetry buffer directory exists
@@ -3381,13 +3451,13 @@ async function runInit(flags) {
 
   // Step 3: Install public docs from templates/docs and state scaffolds from templates/scaffolds
   const destDocs = path.join(TARGET_DIR, 'docs');
-  if (!insideSource && (isFresh || !fs.existsSync(destDocs))) {
+  if (!insideSource && !simple && (isFresh || !fs.existsSync(destDocs))) {
     step('Installing project documentation into docs/', () => {
       copyRecursiveSync(path.join(TEMPLATES_DIR, 'docs'), destDocs);
     });
   }
   // Install state scaffolds (CURRENT_STATE, TASK_BOARD, LESSONS) from templates/scaffolds
-  step('Installing state scaffolds into docs/', () => {
+  if (!simple) step('Installing state scaffolds into docs/', () => {
     fs.mkdirSync(destDocs, { recursive: true });
     const scaffoldFiles = ['CURRENT_STATE.md', 'TASK_BOARD.md', 'LESSONS.md'];
     for (const f of scaffoldFiles) {
@@ -3411,7 +3481,7 @@ async function runInit(flags) {
   });
 
   // If autoGoal was specified, record in docs/TASK_BOARD.md
-  if (autoGoal) {
+  if (autoGoal && !simple) {
     const destBoard = path.join(destDocs, 'TASK_BOARD.md');
     if (fs.existsSync(destBoard)) {
       let boardContent = fs.readFileSync(destBoard, 'utf8');
@@ -3510,6 +3580,16 @@ async function runInit(flags) {
     rows.push(['.claude/', `${claudeSummary.cmdCount} Slash Commands + ${claudeSummary.agentCount} Subagents (Claude Code)`]);
   }
   rows.push(['Harnesses', harnessesList.join(', ')]);
+  if (simple) {
+    rows.splice(0, rows.length,
+      ['Setup', 'simple: one agent, no task board or planning steps'],
+      ['Commands', SIMPLE_COMMANDS.join(', ')],
+      ['.agents/skills/', `${skillCount} Specialist Skills`],
+      ['Safety gates', hooks ? 'destructive commands, secrets, commit approval, design research' : 'hooks not wired (--no-hooks)'],
+      ['Commit policy', insideSource ? 'human' : describeCommitPolicy(readCommitPolicy(TARGET_DIR))],
+      ['Harnesses', harnessesList.join(', ')],
+      ['Full setup', 'devos simple off']);
+  }
 
   console.log(`\n${colors.green}${colors.bold}[ OK ] Dev-OS Environment Initialized Successfully${colors.reset}\n`);
   const labelWidth = Math.max(...rows.map((r) => r[0].length)) + 2;
@@ -3527,17 +3607,24 @@ async function runInit(flags) {
 
   if (!flags.quiet) {
     console.log(`\n${colors.bold}NEXT STEPS${colors.reset}`);
-    nextSteps(selectedHarnesses, hooks).forEach(([name, text]) => {
+    nextSteps(selectedHarnesses, hooks, simple).forEach(([name, text]) => {
       console.log(`  ${colors.cyan}${name}${colors.reset}: ${text}`);
     });
-    console.log(`\n  Check the setup: ${colors.cyan}npx @olives/devos doctor${colors.reset}. Task progress: docs/TASK_BOARD.md.\n`);
+    console.log(`\n  Check the setup: ${colors.cyan}npx @olives/devos doctor${colors.reset}. ${simple ? '' : ' Task progress: docs/TASK_BOARD.md.'}\n`);
   }
 }
 
 // One honest line per selected harness: how to start work there, and what is not enforced.
-function nextSteps(harnesses, hooks) {
+function nextSteps(harnesses, hooks, simple) {
   const off = hooks ? '' : ' Hook gates are not wired (--no-hooks).';
-  const rows = [
+  const rows = simple ? [
+    ['claude', 'Claude Code', 'open the project and say what to build; /design, /fix and /review help.'],
+    ['opencode', 'OpenCode', 'say what to build; /design, /fix and /review help.'],
+    ['antigravity', 'Antigravity', 'say what to build.'],
+    ['cursor', 'Cursor', 'say what to build. Trust the workspace so hooks run.'],
+    ['codex', 'Codex', 'run /hooks once to trust the hooks, then say what to build. Commit with: npx @olives/devos commit'],
+    ['agents', 'DeepSeek Harness and other agents', 'say what to build. No tool-call gates here: only the git hooks check the work. Commit with: npx @olives/devos commit']
+  ] : [
     ['claude', 'Claude Code', 'open the project and type /auto <what to build>, or /fix, /design.'],
     ['opencode', 'OpenCode', 'type /auto <what to build>, /fix or /design. Gates run through .opencode/plugins/devos.js.'],
     ['antigravity', 'Antigravity', 'ask for "devos-auto <what to build>" (a skill; also devos-fix, devos-design).'],
@@ -3870,6 +3957,72 @@ async function runUpdate(flags) {
   }
 
   console.log(`\n${colors.green}${colors.bold}[ OK ] Dev-OS updated to v${PKG.version} successfully.${colors.reset}\n`);
+}
+
+// ---------------------------------------------------------------------------
+// simple (the setup for quick projects)
+// ---------------------------------------------------------------------------
+
+// Simple mode drops gates (delegation, task board), so only the person turns it on. The hook
+// blocks the command too; this covers tools without hooks.
+function refuseSimpleFromAgent(what) {
+  const marker = detectAgentShell();
+  if (!marker) return;
+  console.error(`${colors.red}[ FAIL ] '${what}' is for the person, not an agent (${marker} is set).${colors.reset}`);
+  console.error(`${colors.yellow}         Run it yourself in your own terminal.${colors.reset}`);
+  process.exit(1);
+}
+
+function writeSetup(targetDir, setup) {
+  const manifest = readJsonFile(path.join(targetDir, '.agents', 'manifest.json'), '.agents/manifest.json');
+  if (setup === 'simple') manifest.setup = 'simple';
+  else delete manifest.setup;
+  saveSkillManifest(manifest, targetDir);
+  return setup;
+}
+
+function runSimple(flags, positional) {
+  const action = (positional[0] || 'status').toLowerCase();
+  if (!['status', 'on', 'off'].includes(action)) {
+    console.error(`${colors.red}[ FAIL ] Usage: devos simple status | on | off${colors.reset}`);
+    process.exit(1);
+  }
+  if (!fs.existsSync(path.join(TARGET_DIR, '.agents', 'manifest.json'))) {
+    console.error(`${colors.red}[ FAIL ] Dev-OS is not initialized here. Run 'devos init --simple'.${colors.reset}`);
+    process.exit(1);
+  }
+  if (action === 'status') {
+    const simple = isSimpleSetup(TARGET_DIR);
+    if (flags.json) console.log(JSON.stringify({ setup: simple ? 'simple' : 'full' }));
+    else console.log(`Setup: ${simple ? 'simple (one agent, short rules; full team: devos simple off)' : 'full (team of agents; simpler: devos simple on)'}`);
+    return;
+  }
+  if (action === 'on') refuseSimpleFromAgent('devos simple on');
+  if (TEMPLATE_DIR === TARGET_DIR) {
+    console.error(`${colors.red}[ FAIL ] The Dev-OS source repository always uses the full setup.${colors.reset}`);
+    process.exit(1);
+  }
+  writeSetup(TARGET_DIR, action === 'on' ? 'simple' : 'full');
+
+  const destAgents = path.join(TARGET_DIR, '.agents');
+  const hctx = harnessContext(TARGET_DIR);
+  const harnesses = harnessesForUpdate(flags, hctx.manifest);
+  if (harnesses.has('claude')) {
+    const destClaude = path.join(TARGET_DIR, '.claude');
+    generateClaudeCommands(destAgents, destClaude, hctx.written, hctx.guard);
+    generateClaudeAgents(destAgents, destClaude, hctx.written, hctx.guard);
+    bootstrapClaudeMd(TARGET_DIR, hctx);
+  }
+  generateHarnessConfigs(TARGET_DIR, harnesses, hctx);
+  hctx.guard.report();
+  printHarnessNotes(hctx);
+  recordGeneratedFiles(hctx.manifest, TARGET_DIR, hctx.written);
+  saveSkillManifest(hctx.manifest, TARGET_DIR);
+
+  console.log(`${colors.green}[ OK ] ${action === 'on' ? 'Simple setup on' : 'Full setup restored'}. Start a new agent session to pick it up.${colors.reset}`);
+  if (action === 'off' && !fs.existsSync(path.join(TARGET_DIR, 'docs', 'TASK_BOARD.md'))) {
+    console.log(`${colors.gray}         Add the task board and state files with: devos scaffold${colors.reset}`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -5908,7 +6061,8 @@ function runDoctor(flags) {
   const chosen = harnessesForUpdate({}, doctorManifest);
   const unchosen = (id) => !chosen.has(id);
   const hooksOff = doctorManifest.hooksEnabled === false;
-  const checks = [
+  const simple = doctorManifest.setup === 'simple';
+  let checks = [
     { name: '.agents/ directory', path: path.join(TARGET_DIR, '.agents'), type: 'dir' },
     { name: 'Agent personas (.agents/agents/)', path: path.join(TARGET_DIR, '.agents', 'agents'), type: 'dir' },
     { name: 'Specialist skills (.agents/skills/)', path: path.join(TARGET_DIR, '.agents', 'skills'), type: 'dir' },
@@ -5939,6 +6093,8 @@ function runDoctor(flags) {
     { name: 'Antigravity hook wiring (.agents/hooks.json)', path: path.join(TARGET_DIR, '.agents', 'hooks.json'), type: 'file', optional: true, skip: unchosen('antigravity') || hooksOff },
     { name: 'Mechanical pre-commit hook (.git/hooks/pre-commit)', path: path.join(TARGET_DIR, '.git', 'hooks', 'pre-commit'), type: 'file', optional: true }
   ];
+
+  if (simple) checks = checks.filter((c) => !/Task board|Claude Code agents|^Documentation \(docs/.test(c.name));
 
   const results = [];
   let passedCount = 0;
@@ -5978,13 +6134,14 @@ function runDoctor(flags) {
   }
 
   if (flags.json) {
-    console.log(JSON.stringify({ target: TARGET_DIR, passedCount, totalChecks: requiredTotal, results, instructionLoads: readInstructionLoads(TARGET_DIR) }, null, 2));
+    console.log(JSON.stringify({ target: TARGET_DIR, setup: simple ? 'simple' : 'full', passedCount, totalChecks: requiredTotal, results, instructionLoads: readInstructionLoads(TARGET_DIR) }, null, 2));
     if (failedRequired > 0) process.exit(1);
     return;
   }
 
   console.log(`${colors.bold}DIAGNOSTIC REPORT${colors.reset} ${colors.gray}(Target: ${TARGET_DIR})${colors.reset}`);
   console.log(`${colors.gray}${RULE}${colors.reset}\n`);
+  console.log(`  Setup: ${simple ? 'simple (one agent; full team: devos simple off)' : 'full (team of agents; simpler: devos simple on)'}\n`);
 
   results.forEach((res) => {
     if (res.status === 'PASS') {
@@ -6633,6 +6790,14 @@ async function main() {
     case 'cascade':
       process.exitCode = await require('./lib/cascade.js').runCascadeCommand(libContext(flags, positional));
       break;
+    case 'simple':
+      runSimple(flags, positional);
+      break;
+    case 'ship': {
+      const code = await require('./lib/ship.js').runShip({ root: TARGET_DIR, flags, colors });
+      if (typeof code === 'number') process.exitCode = code;
+      break;
+    }
     case 'mode':
       runMode(flags, positional);
       break;

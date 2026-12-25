@@ -30,6 +30,7 @@
         "qa",
         "security-review",
         "agent-browser",
+        "verify-app",
         "telemetry",
         "performance-engineer"
       ]

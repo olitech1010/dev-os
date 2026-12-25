@@ -5,6 +5,18 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [5.6.0] - 2026-12-25
+
+### Added
+- Check the running app before saying done: the `verify-app` skill and `/verify` open your pages
+  at desktop and phone widths, report errors, broken links and layout problems, and run simple
+  form flows on local hosts.
+- `devos ship`: an offline check before going live for keys the browser can see, committed
+  `.env` files, Supabase tables without row level security and open endpoints. It matches
+  patterns, so a clean result does not prove an app is secure.
+- Simple setup (`devos init --simple`, `devos simple on|off`): one agent and short rules. The
+  safety gates and design research stay on. Only a person can switch it on.
+
 ## [5.5.0] - 2026-12-25
 
 ### Action needed in existing projects

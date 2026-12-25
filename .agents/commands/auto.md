@@ -15,6 +15,7 @@ Execute autonomous SDLC mode on behalf of the startup founder or product sponsor
 4. **Task DAG:** Initialize `docs/TASK_BOARD.md` and sequence subtasks.
 5. **Implementation:** Supervise the Developer implementing features sequentially.
 6. **Testing & QA Guide:** Trigger the Tester agent to run test suites and author `docs/TESTING_GUIDE.md` with step-by-step verification flows.
+   Start the app and use it (skill `verify-app`): the work is not done without that evidence.
 7. **Triple Gate Review:** Run QA review, Security scan, and Humanizer audit by the Tech Writer (`.agents/scripts/humanize-check.sh`).
 8. **Final Presentation:** Present a clean executive summary of the staged changes and testing instructions to the user.
 

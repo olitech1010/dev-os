@@ -32,6 +32,12 @@ devos_plugin_gate() {
     exit 0
 }
 
+# devos_simple: true when the person chose the simple setup (manifest "setup": "simple").
+# Call it from the project root. The manifest is guarded, so an agent cannot set this itself.
+devos_simple() {
+    [ -f ".agents/manifest.json" ] && grep -Eq '"setup"[[:space:]]*:[[:space:]]*"simple"' .agents/manifest.json
+}
+
 # devos_project_root: echo the project root. $CLAUDE_PROJECT_DIR when it is a directory, else
 # the git top level of the working directory, else the working directory.
 devos_project_root() {

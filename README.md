@@ -4,7 +4,7 @@
 
 **by Clement Olives · Olives Technologies**
 
-![Version](https://img.shields.io/badge/version-v5.5.0-blue.svg)
+![Version](https://img.shields.io/badge/version-v5.6.0-blue.svg)
 ![npm](https://img.shields.io/badge/npm-%40olives%2Fdevos-red.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
@@ -42,6 +42,15 @@ npx @olives/devos init                                # interactive
 npx @olives/devos init --existing --stack nextjs      # non-interactive, existing project
 npx github:olitech1010/dev-os init                    # straight from GitHub
 ```
+
+**Quick project? Use the simple setup.** One agent, a short rules block, and only the everyday commands (`design`, `redesign`, `fix`, `review`, `verify`, `ship`, `commit`, `deploy`). No task board, delegation or planning steps. The safety gates (destructive commands, secrets, commit approval, protected hooks) and design research before UI stay on.
+
+```bash
+npx @olives/devos init --simple     # new install
+npx @olives/devos simple on         # existing install; 'simple off' brings the full team back
+```
+
+Run these yourself: agents are refused. `devos doctor` shows which setup is active.
 
 `init` makes no network calls by default (`DEVOS_OFFLINE=1` also skips every optional network step). Pass `--install-gitleaks` to install Gitleaks. With no `--harness`, configuration for every supported harness is written. Without a terminal (an agent or CI running it), `init` treats a folder with files as `--existing` and an empty one as `--fresh`.
 
@@ -182,6 +191,8 @@ Run `devos help` for the authoritative list. Every command also works as `npx @o
 | `status` | | One-screen summary of configuration and health |
 | `list` | `agents` | Installed agents and skills |
 | `run "<idea>"` | `auto` | Autonomous SDLC runner |
+| `simple` | | `status`, `on`, `off`: the setup for quick projects (also `init --simple`) |
+| `ship` | | Safety check before going live (`--json`, `--strict`) |
 | `mode` | | `status`, `<interactive\|guided\|auto\|audit>`, `lock`, `unlock` |
 | `commit-policy` | | `status`, `agent` (the agent commits, you approve each one), `human`. See [Commit model](#commit-model) |
 | `pack` | `packs` | `pack list`, `pack add <name>` |
@@ -431,7 +442,7 @@ Each CLI names its models its own way, so give one per tool: `--model claude=hai
 
 ## Skills and packs
 
-Skills live in `.agents/skills/<name>/SKILL.md` and are grouped into packs in `.agents/packs.json`. `init` installs the `core` pack plus the pack for your stack; `--all-skills` installs everything. The repository currently ships 55 skills.
+Skills live in `.agents/skills/<name>/SKILL.md` and are grouped into packs in `.agents/packs.json`. `init` installs the `core` pack plus the pack for your stack; `--all-skills` installs everything. The repository currently ships 56 skills.
 
 | Kind | Packs |
 |---|---|
