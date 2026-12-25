@@ -3,21 +3,21 @@
 
 // Compare the build with what was picked.
 //
-//   node check.js http://localhost:3000 / /bookings [--against design-refs/sites/x-desktop.png]
+//   node check.js http://localhost:3000 / /bookings [--against design-refs/sites/x-desktop.jpg]
 //
 // Opens every page on desktop and phone, reports what is broken, and saves screenshots to
 // design-refs/build/. With --against it also writes design-refs/build/compare.html.
 
 const fs = require('fs');
 const path = require('path');
-const { open, slug, settle, ignoreRefs } = require('./browser.js');
+const { open, slug, settle, shoot, ignoreRefs } = require('./browser.js');
 
 async function main() {
   const args = process.argv.slice(2);
   const i = args.indexOf('--against');
   const against = i === -1 ? null : args.splice(i, 2)[1];
   const [base, ...paths] = args;
-  if (!/^https?:\/\//.test(base || '') || !paths.length) { console.error('Usage: check.js http://localhost:3000 / /about [--against design-refs/sites/x-desktop.png]'); process.exit(1); }
+  if (!/^https?:\/\//.test(base || '') || !paths.length) { console.error('Usage: check.js http://localhost:3000 / /about [--against design-refs/sites/x-desktop.jpg]'); process.exit(1); }
   if (against && !fs.existsSync(against)) { console.error(`[ FAIL ] ${against} does not exist.`); process.exit(1); }
   const out = path.join(process.cwd(), 'design-refs', 'build');
   fs.mkdirSync(out, { recursive: true });
@@ -53,8 +53,8 @@ async function main() {
           }
           return list;
         }, size === 'phone'));
-        const file = `${size}-${slug(p) === 'page' ? 'home' : slug(p)}.png`;
-        await page.screenshot({ path: path.join(out, file), fullPage: true });
+        const file = `${size}-${slug(p) === 'page' ? 'home' : slug(p)}.jpg`;
+        fs.writeFileSync(path.join(out, file), await shoot(page, { maxHeight: 8000 }));
         shots.push({ size, p, file });
       } catch (e) { found.push(e.message.split('\n')[0]); }
       if (found.length) problems++;

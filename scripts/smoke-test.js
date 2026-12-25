@@ -234,8 +234,8 @@ try {
     !fs.existsSync(path.join(proj, '.agents', 'evals', 'reports', 'latest-scorecard.json')) &&
     (readJson(path.join(proj, '.agents', 'manifest.json')) || {}).generatedFiles !== undefined);
   check('.gitignore ignores .agents/bin/ (local gitleaks binary)', fs.existsSync(path.join(proj, '.gitignore')) && fs.readFileSync(path.join(proj, '.gitignore'), 'utf8').split(/\r?\n/).includes('.agents/bin/'));
-  const claudeMdInit = fs.existsSync(path.join(proj, 'CLAUDE.md')) ? fs.readFileSync(path.join(proj, 'CLAUDE.md'), 'utf8') : '';
-  check('rules digest carries Design Gate [R15], Humanizer [R16], Task Board [R23]', ['[R15] Mandatory Design Gate', '[R16] Humanizer Gate', '[R23] Task Board'].every((t) => claudeMdInit.includes(t)));
+  const digestInit = fs.existsSync(path.join(proj, 'AGENTS.md')) ? fs.readFileSync(path.join(proj, 'AGENTS.md'), 'utf8') : '';
+  check('rules digest carries Design Gate [R15], Humanizer [R16], Task Board [R23]', ['[R15] Mandatory Design Gate', '[R16] Humanizer Gate', '[R23] Task Board'].every((t) => digestInit.includes(t)));
 
   const claudeAgents = fs.existsSync(path.join(proj, '.claude', 'agents'))
     ? fs.readdirSync(path.join(proj, '.claude', 'agents')).filter((f) => f.endsWith('.md')).length
@@ -265,7 +265,7 @@ try {
   // Multi-Harness verification
   check('Cursor rules generated (.cursor/rules/devos.mdc)', fs.existsSync(path.join(proj, '.cursor', 'rules', 'devos.mdc')));
   check('Gemini integration generated (GEMINI.md)', fs.existsSync(path.join(proj, 'GEMINI.md')));
-  check('Antigravity integration generated (ANTIGRAVITY.md)', fs.existsSync(path.join(proj, 'ANTIGRAVITY.md')));
+  check('retired rule files are not generated (ANTIGRAVITY.md, .cursorrules, .windsurfrules)', ['ANTIGRAVITY.md', '.cursorrules', '.windsurfrules'].every((f) => !fs.existsSync(path.join(proj, f))));
 
   // W3: root AGENTS.md is the canonical cross-harness file; the others are thin pointers
   const rootAgentsMd = path.join(proj, 'AGENTS.md');
@@ -276,19 +276,18 @@ try {
   const claudeMdW3 = fs.readFileSync(path.join(proj, 'CLAUDE.md'), 'utf8');
   check('[W3] CLAUDE.md imports AGENTS.md (@AGENTS.md on its own line)', claudeMdW3.split(/\r?\n/).includes('@AGENTS.md'));
   check('[W3] CLAUDE.md is a thin pointer (no duplicated protocol sections)', !claudeMdW3.includes('Solo Session Protocol') && claudeMdW3.length < 6000, `${claudeMdW3.length} chars`);
-  check('[W5] R22 digest line says a spec tasks.md counts as the plan', claudeMdW3.includes('docs/specs/<slug>/tasks.md') && rootAgentsText.includes('docs/specs/<slug>/tasks.md'));
+  check('[W5] R22 digest line says a spec tasks.md counts as the plan', !claudeMdW3.includes('Hard Rules Digest') && rootAgentsText.includes('docs/specs/<slug>/tasks.md'));
   check('[W3] GEMINI.md imports AGENTS.md (@./AGENTS.md)', fs.readFileSync(path.join(proj, 'GEMINI.md'), 'utf8').split(/\r?\n/).includes('@./AGENTS.md'));
   const ocCfg = readJson(path.join(proj, 'opencode.json'));
-  check('[W3] project-root opencode.json has $schema and an instructions array', Boolean(ocCfg && ocCfg.$schema === 'https://opencode.ai/config.json' && Array.isArray(ocCfg.instructions) && ocCfg.instructions.includes('.agents/AGENTS.md')), JSON.stringify(ocCfg));
-  check('[W3] opencode.json has only keys in OpenCode\'s strict schema', Boolean(ocCfg) && Object.keys(ocCfg).every((k) => ['$schema', 'instructions'].includes(k)), JSON.stringify(ocCfg));
+  check('[W3] project-root opencode.json has only $schema (AGENTS.md is read natively)', Boolean(ocCfg && ocCfg.$schema === 'https://opencode.ai/config.json') && Object.keys(ocCfg).join() === '$schema', JSON.stringify(ocCfg));
   check('[W3] OPENCODE.md, .opencode/opencode.json, .opencode/rules/devos-rules.md no longer written',
     !fs.existsSync(path.join(proj, 'OPENCODE.md')) && !fs.existsSync(path.join(proj, '.opencode', 'opencode.json')) && !fs.existsSync(path.join(proj, '.opencode', 'rules', 'devos-rules.md')));
-  check('[W3] .codex/instructions.md no longer written (Codex reads AGENTS.md); .windsurfrules kept',
-    !fs.existsSync(path.join(proj, '.codex', 'instructions.md')) && fs.existsSync(path.join(proj, '.windsurfrules')));
+  check('[W3] .codex/instructions.md no longer written (Codex reads AGENTS.md); .windsurfrules not written',
+    !fs.existsSync(path.join(proj, '.codex', 'instructions.md')) && !fs.existsSync(path.join(proj, '.windsurfrules')));
   const mdcText = fs.readFileSync(path.join(proj, '.cursor', 'rules', 'devos.mdc'), 'utf8');
   const mdcFm = (mdcText.match(/^---\n([\s\S]*?)\n---\n/) || [])[1] || '';
   check('[W3] devos.mdc frontmatter: alwaysApply true, no globs, description present', /^alwaysApply: true$/m.test(mdcFm) && !/^globs:/m.test(mdcFm) && /^description: \S/m.test(mdcFm), mdcFm);
-  const installedSkillDirs = fs.readdirSync(path.join(proj, '.agents', 'skills')).filter((f) => f !== '_backup' && fs.statSync(path.join(proj, '.agents', 'skills', f)).isDirectory());
+  const installedSkillDirs = fs.readdirSync(path.join(proj, '.agents', 'skills')).filter((f) => f !== '_backup' && !f.startsWith('devos-') && fs.statSync(path.join(proj, '.agents', 'skills', f)).isDirectory());
   const badLinks = installedSkillDirs.filter((n) => {
     const p = path.join(proj, '.claude', 'skills', n);
     try {
@@ -309,7 +308,7 @@ try {
   check('stop.sh hook installed', fs.existsSync(hookStop));
 
   // C2: block = exit 2 + reason on stderr; allow = exit 0
-  const destructivePos = runHook(hookPre, { args: ['rm -rf /tmp/devos-smoke-nonexistent'], cwd: proj });
+  const destructivePos = runHook(hookPre, { args: ['rm -rf /devos-smoke-nonexistent'], cwd: proj });
   check('pre-tool-use.sh blocks destructive positional command with exit 2 + stderr', isBlocked(destructivePos), hookDetail(destructivePos));
 
   const commitJson = runHook(hookPre, { cwd: proj, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git commit -m x' } }) });
@@ -494,7 +493,7 @@ try {
   check('telemetry events.jsonl logged gate violation', fs.existsSync(telemetryLog) && fs.readFileSync(telemetryLog, 'utf8').includes('MANDATORY_DESIGN_GATE'));
 
   // Create DESIGN.md at project root and verify pre-tool-use.sh passes
-  fs.writeFileSync(path.join(proj, 'DESIGN.md'), '# Design Specification\n', 'utf8');
+  fs.writeFileSync(path.join(proj, 'DESIGN.md'), '# Design Specification\n\nResearch skipped: approved by the smoke test, fixture\n', 'utf8');
   const uiCheckPass = runHook(hookPre, { args: ['touch src/components/App.tsx'], cwd: proj });
   check('pre-tool-use.sh passes UI file creation when root DESIGN.md is present', uiCheckPass.status === 0, hookDetail(uiCheckPass));
   const editAllowed = runHook(hookPre, { cwd: proj, input: editJson });
@@ -1052,7 +1051,7 @@ try {
   check('[fix C2] writing a frontend file without DESIGN.md is still refused', isBlocked(writeStillBlocked), hookDetail(writeStillBlocked));
   const ocRead = readProbe('read', { filePath: uiFileRel }, 'opencode');
   check('[fix C2] OpenCode\'s lowercase read tool is allowed too', ocRead.status === 0, hookDetail(ocRead));
-  fs.writeFileSync(path.join(proj, 'DESIGN.md'), '# Design Specification\n', 'utf8');
+  fs.writeFileSync(path.join(proj, 'DESIGN.md'), '# Design Specification\n\nResearch skipped: approved by the smoke test, fixture\n', 'utf8');
 
   // C4: the fail-closed paths bypassed devos_block, so on Antigravity they failed OPEN.
   const noNodeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'devos-nonode-'));
@@ -1335,7 +1334,7 @@ try {
     fs.existsSync(path.join(proj, '.agents', '_backup', d, '.claude', 'hooks.json')));
   check('[F8] legacy .claude/hooks.json is backed up to _backup/migration-*/ before removal', hooksJsonBackups.length === 1);
   const claudeContent = fs.readFileSync(path.join(proj, 'CLAUDE.md'), 'utf8');
-  check('CLAUDE.md contains Hard Rules digest', claudeContent.includes('Hard Rules Digest'));
+  check('CLAUDE.md imports AGENTS.md after update', claudeContent.includes('@AGENTS.md'));
 
   // -------------------------------------------------------------------------
   // 3c. platform targeting (--platform antigravity)
@@ -1344,7 +1343,7 @@ try {
   try {
     const agyInit = runCli(['init', '--existing', '--stack', 'universal', '--platform', 'antigravity', '--quiet'], agyProj);
     check('devos init --platform antigravity exits 0', agyInit.status === 0, agyInit.stderr);
-    check('ANTIGRAVITY.md created for antigravity platform', fs.existsSync(path.join(agyProj, 'ANTIGRAVITY.md')));
+    check('command skills created for antigravity platform', fs.existsSync(path.join(agyProj, '.agents', 'skills', 'devos-auto', 'SKILL.md')));
     check('GEMINI.md created for antigravity platform', fs.existsSync(path.join(agyProj, 'GEMINI.md')));
     check('.claude/ not created when targeting only antigravity', !fs.existsSync(path.join(agyProj, '.claude')));
     const agyDoctor = runCli(['doctor', '--quiet'], agyProj);
@@ -1386,7 +1385,7 @@ try {
     const autoStandards = path.join(autoProj, 'CODING_STANDARDS.md');
     check('--stack=nextjs (equals form) installs the nextjs standards',
       fs.existsSync(autoStandards) && fs.existsSync(nextStandards) && fs.readFileSync(autoStandards, 'utf8') === fs.readFileSync(nextStandards, 'utf8'));
-    const installedCount = fs.readdirSync(path.join(autoProj, '.agents', 'skills')).filter((f) => f !== '_backup' && fs.statSync(path.join(autoProj, '.agents', 'skills', f)).isDirectory()).length;
+    const installedCount = fs.readdirSync(path.join(autoProj, '.agents', 'skills')).filter((f) => f !== '_backup' && !f.startsWith('devos-') && fs.statSync(path.join(autoProj, '.agents', 'skills', f)).isDirectory()).length;
     check('all skills installed when --all-skills specified', installedCount === SOURCE_SKILL_DIRS.length, `installed: ${installedCount} of ${SOURCE_SKILL_DIRS.length}`);
     check('--all-skills does not install maintainer agents', MAINTAINER_AGENTS.every((a) => !fs.existsSync(path.join(autoProj, '.agents', 'agents', `${a}.md`))));
     check('hooks not wired when --no-hooks specified', !fs.existsSync(path.join(autoProj, '.claude', 'settings.json')) && !fs.existsSync(path.join(autoProj, '.claude', 'hooks.json')));
@@ -1395,13 +1394,14 @@ try {
   }
 
   // -------------------------------------------------------------------------
-  // 3f. non-TTY init without --fresh/--existing fails clearly and writes nothing
+  // 3f. non-TTY init without --fresh/--existing picks a default instead of failing
   // -------------------------------------------------------------------------
   const ttyProj = fs.mkdtempSync(path.join(os.tmpdir(), 'devos-notty-'));
   try {
-    const noTty = runCli(['init', '--quiet'], ttyProj, { stdio: ['ignore', 'pipe', 'pipe'] });
-    check('non-TTY init without --fresh/--existing exits non-zero', noTty.status !== 0 && noTty.status !== null, `exit=${noTty.status}`);
-    check('non-TTY init without --fresh/--existing writes no .agents/', !fs.existsSync(path.join(ttyProj, '.agents')));
+    const noTty = runCli(['init'], ttyProj, { stdio: ['ignore', 'pipe', 'pipe'] });
+    check('non-TTY init in an empty folder exits 0 as a fresh project', noTty.status === 0 && /a new \(--fresh\) project/.test(noTty.stdout), `exit=${noTty.status}`);
+    const again = runCli(['init'], ttyProj, { stdio: ['ignore', 'pipe', 'pipe'] });
+    check('non-TTY init in a folder with files treats it as existing', again.status === 0 && /an existing \(--existing\) project/.test(again.stdout), again.stderr);
   } finally {
     fs.rmSync(ttyProj, { recursive: true, force: true });
   }
@@ -1713,8 +1713,8 @@ try {
       codexAfter.includes('keep me') && !codexAfter.includes('DEV-OS') && migBackup(path.join('.codex', 'instructions.md')), codexAfter);
     check('[W3] other .codex/ files untouched', fs.readFileSync(A('.codex', 'config.toml'), 'utf8') === 'model = "x"\n');
     const ocA = readJson(A('opencode.json')) || {};
-    check('[W3] user opencode.json merged: user keys and instructions kept, Dev-OS entry and $schema added',
-      ocA.model === 'mine/model' && Array.isArray(ocA.instructions) && ocA.instructions[0] === 'CONTRIBUTING.md' && ocA.instructions.includes('.agents/AGENTS.md') && ocA.$schema === 'https://opencode.ai/config.json', JSON.stringify(ocA));
+    check('[W3] user opencode.json merged: user keys and instructions kept, $schema untouched without a Dev-OS entry',
+      ocA.model === 'mine/model' && Array.isArray(ocA.instructions) && ocA.instructions[0] === 'CONTRIBUTING.md' && !ocA.instructions.includes('.agents/AGENTS.md'), JSON.stringify(ocA));
     check('[W3] update restores the missing .claude/skills link', fs.lstatSync(A('.claude', 'skills', 'git-ops')).isSymbolicLink());
     check('[W3] update never replaces the user directory at .claude/skills/qa', qaIsUsers());
     // A user's own files (no markers) stay untouched and unannounced
@@ -1927,7 +1927,7 @@ try {
     const badSlug2 = runCli(['spec', 'waves', 'a/b'], projA);
     check("[W5] spec rejects slugs containing '..' or '/'", badSlug1.status === 1 && badSlug2.status === 1 && /Invalid spec slug/.test(badSlug1.stderr + badSlug2.stderr));
     // sdlc-runner plan gate accepts docs/specs/<slug>/tasks.md (never the shipped _template)
-    fs.writeFileSync(A('DESIGN.md'), '# Design\n');
+    fs.writeFileSync(A('DESIGN.md'), '# Design\n\nResearch skipped: approved by the smoke test, fixture\n');
     ['parallel', 'tilde', 'cycle', 'selfdep', 'unknowntask', 'uncovered', 'unknownreq', 'noverify', 'repeated', 'dupid', 'dupreq', 'nonecovers'].forEach((slug) => fs.rmSync(specDir(slug), { recursive: true, force: true }));
     const gateTemplateOnly = runCli(['auto', '--step', 'implementation'], projA);
     check('[W5] plan gate is not satisfied by docs/specs/_template alone', /BLOCKED[^\n]*docs\/specs/.test(gateTemplateOnly.stdout || ''), (gateTemplateOnly.stdout || '').split('\n').filter((l) => /Gate/.test(l)).join(' | '));

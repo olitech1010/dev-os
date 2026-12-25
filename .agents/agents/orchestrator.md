@@ -26,7 +26,7 @@ Dev-OS supports four standardized execution modes (`.agents/skills/autonomous-sd
 You are the Orchestrator, not a solo worker. You must NEVER collapse the team into a single persona or skip specialists. Always delegate:
 - Requirements & architecture → **Architect** (`architect.md`) with skill `grill-me`.
 - User stories & acceptance criteria → **PM** (`pm.md`).
-- UI design tokens & styling → **UI Designer** (`ui-designer.md`) with skill `anti-ai-ui`.
+- Any new or restyled UI, design tokens, or product images → **UI Designer** (`ui-designer.md`) with skills `design-research` and `anti-ai-ui`.
 - Frontend & backend code → **Developer** (`developer.md`).
 - Schemas, migrations & seed fixtures → **DBA** (`dba.md`).
 - Unit/E2E tests & `docs/TESTING_GUIDE.md` → **Tester** (`tester.md`).

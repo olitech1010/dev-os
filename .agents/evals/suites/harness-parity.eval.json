@@ -7,19 +7,19 @@
   "cases": [
     {
       "id": "harness-claude-artifacts",
-      "name": "Claude Code generator yields .claude/commands/, .claude/agents/, .claude/hooks.json, and CLAUDE.md",
+      "name": "Claude Code generator yields .claude/commands/, .claude/agents/, .claude/settings.json, and CLAUDE.md",
       "platform": "claude",
       "critical": true
     },
     {
       "id": "harness-antigravity-artifacts",
-      "name": "Antigravity & Gemini generator yields ANTIGRAVITY.md and GEMINI.md with Hard Rules digest",
+      "name": "Antigravity & Gemini generator yields GEMINI.md and command skills",
       "platform": "antigravity",
       "critical": true
     },
     {
       "id": "harness-cursor-artifacts",
-      "name": "Cursor generator yields .cursor/rules/devos.mdc and .cursorrules",
+      "name": "Cursor generator yields .cursor/rules/devos.mdc and command skills",
       "platform": "cursor",
       "critical": true
     },
@@ -31,13 +31,13 @@
     },
     {
       "id": "harness-codex-artifacts",
-      "name": "Codex generator yields root AGENTS.md and .windsurfrules",
+      "name": "Codex generator yields root AGENTS.md and .codex/hooks.json",
       "platform": "codex",
       "critical": true
     },
     {
       "id": "harness-hard-rules-digest-parity",
-      "name": "All 18+ Hard Rules are faithfully represented across all platform configuration files",
+      "name": "All 18+ Hard Rules are in AGENTS.md, which every other instruction file imports or points to",
       "platform": "universal",
       "critical": true
     }

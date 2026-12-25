@@ -149,7 +149,7 @@ bash .agents/scripts/ui-taste-check.sh [path]
 
 ### 14. Floating Blurry Radial Blobs
 - **The AI Tell**: Strewing `absolute -top-40 left-1/2 -translate-x-1/2 h-[500px] w-[500px] rounded-full bg-purple-500/20 blur-[120px]` across backgrounds to fake depth.
-- **The Fix**: Use structured CSS grid patterns, subtle geometric noise textures, fine 1px border grids, or authentic photography.
+- **The Fix**: Use structured CSS grid patterns, subtle geometric noise textures, fine 1px border grids, or authentic photography (see Photography below).
 
 ---
 
@@ -189,6 +189,15 @@ bash .agents/scripts/ui-taste-check.sh [path]
 
 ---
 
+## Photography
+
+- Get real designs in front of you first: `design-research` comes before this skill writes any new screen.
+- When a screen needs photos and none were given, use free stock photos, credited, and follow section 6 of `design-research`. **Image generation is opt-in:** only when the human asked for it.
+- People and places match the audience. A product for Ghana or Africa does not show white people by default, and the same goes for any region.
+- Look at every picture before using it. No hotlinks, no grey placeholder boxes or random-image services in delivered UI, no stock face presented as a real named customer or staff member.
+
+---
+
 ## Pre-Delivery Verification Checklist
 
 Before submitting frontend code to QA, the developer must verify:
@@ -198,6 +207,7 @@ Before submitting frontend code to QA, the developer must verify:
 - [ ] Color palette is grounded in the project's domain and the picked references.
 - [ ] All buttons have `:active` depression (`active:scale-[0.98]`).
 - [ ] All inputs and interactive elements have high-contrast `focus-visible` rings.
+- [ ] Every photo is stored in the project, credited, looked at, and fits the audience; none generated without the human asking.
 - [ ] All mock data uses realistic domain entities (no "John Doe" or "Acme").
 - [ ] Run `bash .agents/scripts/ui-taste-check.sh` and ensure 0 violations.
 

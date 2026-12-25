@@ -190,7 +190,7 @@ function executeGatesSuite(cItem) {
         return { ok: blocked, detail: blocked ? null : 'Failed to block UI file authoring when DESIGN.md was absent' };
       }
       case 'gate-design-presence': {
-        fs.writeFileSync(path.join(tmp, 'DESIGN.md'), '# Design Specification\nArchetype: Technical Minimalist\n');
+        fs.writeFileSync(path.join(tmp, 'DESIGN.md'), '# Design Specification\nArchetype: Technical Minimalist\nResearch skipped: approved by the eval, fixture\n');
         const res = spawnSync('bash', [path.join(hooksDir, 'pre-tool-use.sh'), 'write_to_file', 'src/App.tsx'], { ...SPAWN_OPTS, cwd: tmp });
         const passed = res.status === 0;
         return { ok: passed, detail: passed ? null : `Pre-tool-use hook unexpectedly rejected valid UI edit: ${res.stderr || res.stdout}` };
@@ -292,25 +292,28 @@ function executeHarnessParitySuite(cItem) {
       case 'harness-antigravity-artifacts': {
         const res = spawnSync(process.execPath, [CLI, 'init', '--platform', 'antigravity', '--existing', '--quiet'], { ...SPAWN_OPTS, cwd: tmp, env: CLI_ENV });
         const ok = res.status === 0 &&
-          fs.existsSync(path.join(tmp, 'ANTIGRAVITY.md')) &&
-          fs.existsSync(path.join(tmp, 'GEMINI.md'));
+          !fs.existsSync(path.join(tmp, 'ANTIGRAVITY.md')) &&
+          fs.existsSync(path.join(tmp, 'GEMINI.md')) &&
+          fs.existsSync(path.join(tmp, '.agents', 'skills', 'devos-auto', 'SKILL.md'));
         return { ok, detail: ok ? null : `Antigravity/Gemini artifacts missing: ${res.stderr || res.stdout}` };
       }
       case 'harness-cursor-artifacts': {
         const res = spawnSync(process.execPath, [CLI, 'init', '--platform', 'cursor', '--existing', '--quiet'], { ...SPAWN_OPTS, cwd: tmp, env: CLI_ENV });
         const ok = res.status === 0 &&
           fs.existsSync(path.join(tmp, '.cursor', 'rules', 'devos.mdc')) &&
-          fs.existsSync(path.join(tmp, '.cursorrules'));
+          !fs.existsSync(path.join(tmp, '.cursorrules')) &&
+          fs.existsSync(path.join(tmp, '.agents', 'skills', 'devos-fix', 'SKILL.md'));
         return { ok, detail: ok ? null : `Cursor artifacts missing: ${res.stderr || res.stdout}` };
       }
       case 'harness-opencode-artifacts': {
         const res = spawnSync(process.execPath, [CLI, 'init', '--platform', 'opencode', '--existing', '--quiet'], { ...SPAWN_OPTS, cwd: tmp, env: CLI_ENV });
-        // OpenCode reads AGENTS.md plus the project-root opencode.json "instructions"
+        // OpenCode reads AGENTS.md; commands come from .opencode/commands/
         let cfg = null;
         try { cfg = JSON.parse(fs.readFileSync(path.join(tmp, 'opencode.json'), 'utf8')); } catch (e) {}
         const ok = res.status === 0 &&
           fs.existsSync(path.join(tmp, 'AGENTS.md')) &&
-          Boolean(cfg && cfg.$schema === 'https://opencode.ai/config.json' && Array.isArray(cfg.instructions) && cfg.instructions.length > 0) &&
+          Boolean(cfg && cfg.$schema === 'https://opencode.ai/config.json' && !cfg.instructions) &&
+          fs.existsSync(path.join(tmp, '.opencode', 'commands', 'auto.md')) &&
           !fs.existsSync(path.join(tmp, 'OPENCODE.md'));
         return { ok, detail: ok ? null : `OpenCode artifacts missing: ${res.stderr || res.stdout}` };
       }
@@ -320,20 +323,18 @@ function executeHarnessParitySuite(cItem) {
         const ok = res.status === 0 &&
           fs.existsSync(path.join(tmp, 'AGENTS.md')) &&
           !fs.existsSync(path.join(tmp, '.codex', 'instructions.md')) &&
-          fs.existsSync(path.join(tmp, '.windsurfrules'));
+          !fs.existsSync(path.join(tmp, '.windsurfrules')) &&
+          fs.existsSync(path.join(tmp, '.codex', 'hooks.json'));
         return { ok, detail: ok ? null : `Codex artifacts missing: ${res.stderr || res.stdout}` };
       }
       case 'harness-hard-rules-digest-parity': {
         const res = spawnSync(process.execPath, [CLI, 'init', '--platform', 'all', '--existing', '--quiet'], { ...SPAWN_OPTS, cwd: tmp, env: CLI_ENV });
         if (res.status !== 0) return { ok: false, detail: 'Failed to initialize universal harness setup' };
-        const claudeMd = fs.readFileSync(path.join(tmp, 'CLAUDE.md'), 'utf8');
-        const agyMd = fs.readFileSync(path.join(tmp, 'ANTIGRAVITY.md'), 'utf8');
-        const cursorMdc = fs.readFileSync(path.join(tmp, '.cursor', 'rules', 'devos.mdc'), 'utf8');
-        // AGENTS.md is what Codex, OpenCode, and Cursor read natively
-        const agentsMd = fs.readFileSync(path.join(tmp, 'AGENTS.md'), 'utf8');
-        const geminiMd = fs.readFileSync(path.join(tmp, 'GEMINI.md'), 'utf8');
-        const ruleCheck = (text) => text.includes('commit.sh') && text.includes('Zero Secrets') && text.includes('Circuit Breaker');
-        const ok = ruleCheck(claudeMd) && ruleCheck(agyMd) && ruleCheck(cursorMdc) && ruleCheck(agentsMd) && ruleCheck(geminiMd);
+        const read = (...p) => fs.readFileSync(path.join(tmp, ...p), 'utf8');
+        // The digest lives once, in AGENTS.md; the other files import or point to it
+        const agentsMd = read('AGENTS.md');
+        const ok = ['commit.sh', 'Zero Secrets', 'Circuit Breaker'].every((t) => agentsMd.includes(t)) &&
+          [read('CLAUDE.md'), read('GEMINI.md'), read('.cursor', 'rules', 'devos.mdc')].every((t) => t.includes('`AGENTS.md`') && !t.includes('Zero Secrets'));
         return { ok, detail: ok ? null : 'One or more harness configurations failed Hard Rules digest parity' };
       }
       default:
@@ -506,7 +507,7 @@ const fs = require('fs');
 let prompt = '';
 process.stdin.on('data', (d) => { prompt += d; }).on('end', () => {
   if (!process.env.DENY && /PROJECT_REQUIREMENTS/.test(prompt)) { fs.mkdirSync('docs', { recursive: true }); fs.writeFileSync('docs/PROJECT_REQUIREMENTS.md', 'x\\n'); }
-  if (!process.env.DENY && /UI Designer/.test(prompt)) fs.writeFileSync('DESIGN.md', 'x\\n');
+  if (!process.env.DENY && /UI Designer/.test(prompt)) fs.writeFileSync('DESIGN.md', 'x\\nResearch skipped: approved by the eval, fixture\\n');
   const usage = { input_tokens: 900, output_tokens: 100 };
   console.log(JSON.stringify({ type: 'assistant', message: { id: 'm', usage } }));
   console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, usage, result: 'done',

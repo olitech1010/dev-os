@@ -147,6 +147,11 @@ function auditTrust(root, shipped) {
     const dir = path.join(skillsDir(root), name);
     const print = fingerprint(fs.realpathSync(dir));
     const locked = lock.skills[name];
+    // Installed packages are not fingerprinted or scanned, so a skill holding them was not reviewed.
+    if (fs.existsSync(path.join(dir, 'node_modules'))) {
+      rows.push({ name, state: locked ? 'locked' : 'unknown', errors: ['holds node_modules/, which is not reviewed: remove it and install packages in the project instead'] });
+      return;
+    }
     if (!locked && shipped(name, print)) { rows.push({ name, state: 'shipped', errors: [] }); return; }
     const errors = [];
     if (!locked) {

@@ -59,8 +59,13 @@
 //   UTARGET=<raw path>        write target that could not be resolved (unknown variable,
 //                             command substitution); callers apply the UI-extension check
 //   PROTECTED=<path>          the call writes, moves or deletes Dev-OS gate state
-//                             (.git/devos-*, .git/hooks/*), or a Bash command names the
+//                             (.git/devos-*, .git/hooks/*, .agents/config.json), sets
+//                             core.hooksPath, or a command that is not a plain reader names the
 //                             TRIVIAL budget / session stamp files; callers block
+//   GUARDED=<path>            the call changes a gate's own code or a harness setting (hooks,
+//                             scripts, manifest, .claude/settings*.json, ...); callers ask the
+//                             person, or block where the harness cannot ask
+//   DEVOS_ADMIN=<reason>      devos commit-policy / skill trust, which only the person may run
 //   SESSION_ID=<session_id>   from the payload ([A-Za-z0-9._-] only); keys the TRIVIAL budget
 // Edit tool calls only (TRIVIAL fast path in pre-tool-use.sh):
 //   EDIT_EXISTS=0|1           tool_input.file_path is an existing regular file
@@ -70,6 +75,7 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
@@ -86,8 +92,9 @@ const MAX_SQL_FILE_BYTES = 2 * 1024 * 1024;
 //   CURSOR_AGENT               Cursor staff on forum.cursor.com (no official docs page)
 //   ANTIGRAVITY_AGENT, OPENCODE_CLIENT   @vercel/detect-agent (the harness docs do not list them)
 //   AI_AGENT                   generic convention (@vercel/detect-agent); set by Claude Code
+//   DSH_SHELL                  DeepSeek Harness sets DSH_SHELL=1 in its shells (packages/shell)
 const AGENT_MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'GEMINI_CLI', 'CODEX_SANDBOX',
-  'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'ANTIGRAVITY_AGENT', 'OPENCODE_CLIENT', 'AI_AGENT'];
+  'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'ANTIGRAVITY_AGENT', 'OPENCODE_CLIENT', 'AI_AGENT', 'DSH_SHELL'];
 const APPROVAL_VARS = ['DEVOS_HEADLESS_COMMIT', 'DEVOS_COMMIT_APPROVED', 'DEVOS_AGENT_COMMIT'];
 const COMMIT_SH_CANONICAL = '.agents/scripts/commit.sh';
 // The same gate for shells that cannot start a .sh file (PowerShell, cmd.exe).
@@ -378,6 +385,7 @@ function newSeg() {
 
 // "$(pwd)" is rendered as "$PWD" so target expansion can resolve it.
 function subPlaceholder(body) {
+  if (/^\s*mktemp(\s|$)/.test(body) && !/[;&|]/.test(body)) return '$DEVOS_TMP';
   return /^\s*pwd(\s+-[LP])?\s*$/.test(body) ? '$PWD' : '$(...)';
 }
 
@@ -430,7 +438,7 @@ function tokenize(src, ctx) {
     let j = i;
     while (j < src.length && src[j] !== '"') {
       const c = src[j];
-      if (c === '\\' && j + 1 < src.length) { buf += src[j + 1]; j += 2; continue; }
+      if (c === '\\' && /["\\$`\n]/.test(src[j + 1] || '')) { if (src[j + 1] !== '\n') buf += src[j + 1]; j += 2; continue; }
       if (c === '$' && src[j + 1] === '(' && src[j + 2] === '(') {
         const r = skipArith(src, j + 3);
         if (!r.ok) { ctx.unsure = true; return [buf, src.length]; }
@@ -652,8 +660,9 @@ const GIT_BUILTINS = new Set(('add am annotate apply archive bisect blame branch
   'show-branch show-ref sparse-checkout stash status submodule switch symbolic-ref tag update-index update-ref ' +
   'var verify-commit verify-tag version whatchanged worktree write-tree').split(' '));
 
+// The program a command word names: "C:\\x\\Git.EXE" and "git" are the same program.
 function basename(w) {
-  return path.basename(String(w || ''));
+  return String(w || '').split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat|com)$/, '');
 }
 
 // Strip keywords, env assignments and simple command wrappers. Records assignments,
@@ -742,6 +751,10 @@ function expandPath(w, ctx) {
   v = v.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home || '$HOME');
   v = v.replace(/\$\{PWD\}|\$PWD(?![A-Za-z0-9_])/g, ctx.cwd);
   v = v.replace(/\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR(?![A-Za-z0-9_])/g, ctx.root);
+  v = v.replace(/\$DEVOS_TMP/g, `${os.tmpdir()}/devos-mktemp`);
+  v = v.replace(/\$env:(TEMP|TMP)(?![A-Za-z0-9_])/gi, os.tmpdir());
+  if (ctx.vars) v = v.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, a, b) => (ctx.vars.has(a || b) ? ctx.vars.get(a || b) : m));
+  v = v.replace(/\$\{(TMPDIR|TEMP|TMP)(?::?-[^}$`]*)?\}|\$(TMPDIR|TEMP|TMP)(?![A-Za-z0-9_])/g, (m, a, b) => process.env[a || b] || os.tmpdir());
   const resolved = !/[$`]|^~/.test(v);
   return { value: v, resolved };
 }
@@ -761,6 +774,124 @@ function readSmallFile(p, ctx) {
     return '';
   }
 }
+
+// A target as the command line would see it after its cd's and variables.
+function located(t, ctx) {
+  const e = expandPath(t, ctx);
+  if (!e.resolved) return t;
+  if (ctx.cwd !== ctx.cwd0) return path.resolve(ctx.cwd, e.value);
+  return e.value === t ? t : e.value;
+}
+
+function tempRoots() {
+  return [os.tmpdir(), '/tmp', '/var/tmp', '/private/tmp', process.env.TMPDIR, process.env.TEMP, process.env.TMP]
+    .filter((d) => d && path.isAbsolute(d)).map((d) => realish(path.resolve(d)))
+    .filter((d) => path.dirname(d) !== d);
+}
+
+// May a recursive delete of this target run without the person? Only strictly below the
+// project (never .git or .agents) or strictly below a temp folder.
+function unsafeDelete(target, ctx) {
+  let t = String(target);
+  if (/^\.[^./][^/]*[*?[]|^\.[*?[]|\/\.[^./]*[*?[]/.test(t) && globHitsProtected(t, ctx)) return true;
+  // "dir/*" and "dir/." empty the folder: judge the folder itself.
+  const emptied = /(^|\/)(\*|\.)$/.test(t);
+  if (emptied) t = t.replace(/(^|\/)(\*|\.)$/, '$1').replace(/(.)\/$/, '$1') || '.';
+  const e = expandPath(t, ctx);
+  if (!e.resolved) {
+    const lead = e.value.split(/[$`]/)[0];
+    return !/^(\.\/)?[A-Za-z0-9_][^~]*\/$/.test(lead) || /(^|\/)\.\.(\/|$)/.test(e.value) || ctx.cwdUnknown;
+  }
+  let v = e.value;
+  if (process.platform === 'win32') v = v.replace(/^\/([A-Za-z])(\/|$)/, '$1:/');
+  else if (/^[A-Za-z]:/.test(v)) return true;
+  if (ctx.cwdUnknown && !path.isAbsolute(v)) return true;
+  const abs = realish(path.resolve(ctx.cwd, v));
+  const root = realish(ctx.root);
+  if (isWithin(root, abs)) return true;
+  if (isWithin(abs, root)) return path.relative(root, abs).split(path.sep).some((x) => /^(\.git|\.agents)$/i.test(x));
+  return !tempRoots().some((d) => abs !== d && isWithin(abs, d));
+}
+
+function markDelete(out, what) {
+  out.destructive = out.destructive || what;
+}
+
+// PowerShell and cmd.exe delete commands (and "rm" spelled the PowerShell way).
+const PS_DELETE = new Set(['remove-item', 'ri', 'rd', 'rmdir', 'del', 'erase']);
+const PS_RECURSE_RE = /^(-r(e(c(u(r(se?)?)?)?)?)?(:\$?true)?|\/\/?s)$/i;
+function windowsCommands(cmd, args, seg, out, ctx) {
+  const plain = args.filter((a) => a && !a.startsWith('-') && !/^\/\/?[a-z](:.*)?$/i.test(a))
+    .flatMap((a) => a.split(',')).filter(Boolean);
+  if (cmd === 'format-volume' || cmd === 'clear-disk' || (cmd === 'format' && args.some((a) => /^[a-z]:\/?$/i.test(a)))) {
+    markDelete(out, `${cmd} (erases a disk)`);
+    return;
+  }
+  if (PS_DELETE.has(cmd) || cmd === 'clear-content') {
+    let recursive = args.some((a) => PS_RECURSE_RE.test(a));
+    const targets = plain.slice();
+    for (let up = seg.pipedFrom, n = 0; up && n < 10; up = up.pipedFrom, n++) {
+      if (up.words.some((a) => PS_RECURSE_RE.test(a))) recursive = true;
+      up.words.slice(1).filter((a) => !a.startsWith('-')).forEach((a) => targets.push(a));
+    }
+    targets.forEach((f) => out.mutates.push(located(f, ctx)));
+    if (cmd === 'clear-content') {
+      if (recursive || targets.some((x) => /[*?]/.test(x))) markDelete(out, 'Clear-Content on many files');
+      targets.forEach((f) => out.targets.push(located(f, ctx)));
+    } else if (recursive) {
+      const bad = targets.length ? targets.find((x) => unsafeDelete(x, ctx)) : '(piped input)';
+      if (bad) markDelete(out, `${cmd} -Recurse ${bad}`);
+    }
+    return;
+  }
+  const named = args.findIndex((a) => /^-(path|filepath|literalpath)$/i.test(a));
+  const dest = named !== -1 ? args[named + 1] : plain[0];
+  if (/^(set-content|add-content|out-file|new-item)$/.test(cmd) && dest) out.targets.push(located(dest, ctx));
+  if (/^(copy-item|move-item)$/.test(cmd) && plain.length) {
+    out.targets.push(located(plain[plain.length - 1], ctx));
+    if (cmd === 'move-item') plain.forEach((f) => out.mutates.push(located(f, ctx)));
+  }
+}
+
+// PowerShell escapes with a backtick and uses the backslash as a path separator.
+function psNormalize(text) {
+  return String(text).replace(/`\r?\n/g, ' ').replace(/`/g, '').replace(/\\/g, '/');
+}
+
+// The files an apply_patch / patch payload touches. Returns how many headers were read.
+function parsePatch(text, out, ctx) {
+  const lines = String(text).split(/\r?\n/);
+  let count = 0;
+  let last = '';
+  const touch = (file, how) => {
+    const f = located(file.trim().replace(/^"(.*)"$/, '$1'), ctx);
+    count++;
+    if (how !== 'delete') out.targets.push(f);
+    if (how === 'delete') out.mutates.push(f);
+  };
+  lines.forEach((line) => {
+    let m;
+    if ((m = /^\s*\*\*\* (Add|Update|Delete) File:\s*(.+?)\s*$/.exec(line))) {
+      last = m[2];
+      touch(m[2], m[1].toLowerCase());
+    } else if ((m = /^\s*\*\*\* Move to:\s*(.+?)\s*$/.exec(line))) {
+      if (last) out.mutates.push(located(last, ctx));
+      touch(m[1], 'move');
+    }
+  });
+  if (count) return count;
+  // Unified diff, for patch tools that take one.
+  lines.forEach((line, k) => {
+    const a = /^--- (?:a\/)?([^\t]+)/.exec(line);
+    const b = /^\+\+\+ (?:b\/)?([^\t]+)/.exec(lines[k + 1] || '');
+    if (!a || !b) return;
+    if (b[1].trim() === '/dev/null') touch(a[1], 'delete');
+    else touch(b[1], 'update');
+  });
+  return count;
+}
+
+const SECRET_FILE_SUB_RE = /(\$\(|`)[^)`]*(\.env(?!\.(example|sample|template))\b|id_(rsa|ed25519|ecdsa)\b|\.pem\b|\.ssh\/|\.aws\/|\.netrc\b|\.npmrc\b|credentials\b)/;
 
 function lookupGitAlias(name, ctx) {
   if (!/^[A-Za-z0-9_.-]+$/.test(name)) return null;
@@ -890,11 +1021,13 @@ function checkUploads(cmd, args, seg, out, ctx) {
     let sends = false;
     args.forEach((a, k) => {
       const next = args[k + 1] || '';
-      if (/^(-T.*|--upload-file(=.*)?|--post-file(=.*)?|--body-file(=.*)?)$/.test(a) && cmd === 'curl' === /^(-T|--upload)/.test(a)) sends = true;
+      if (cmd === 'curl' && (/^-[a-zA-Z]*T/.test(a) || /^--upload-file(=.*)?$/.test(a))) sends = true;
+      if (cmd === 'wget' && /^--(post|body)-file(=.*)?$/.test(a)) sends = true;
       if (cmd === 'curl' && /^(-d|--data|--data-binary|--data-raw|--data-ascii|--data-urlencode|--json)$/.test(a) && a !== '--data-raw' && /^([^=]*)@/.test(next)) sends = true;
       if (cmd === 'curl' && /^(-F|--form)$/.test(a) && /=[@<]/.test(next)) sends = true;
       if (cmd === 'curl' && /^(-d@|-F[^=]+=[@<]|--(data|data-binary|json)=@|--form=[^=]+=[@<])/.test(a)) sends = true;
     });
+    if (args.some((a) => a.includes('$(...)')) && SECRET_FILE_SUB_RE.test(ctx.command || '')) sends = true;
     if (!sends) return;
     const urls = args.filter((a) => /^[a-z][a-z0-9+.-]*:\/\//i.test(a));
     const hosts = urls.length ? urls : nonOptions(args).slice(-1);
@@ -949,9 +1082,16 @@ function analyzeGit(args, out, ctx, depth) {
     if (cfg) configs.push(cfg);
     const m = cfg && /^alias\.([^=]+)=(.*)$/is.exec(cfg);
     if (m) aliases[m[1].toLowerCase()] = m[2];
+    if (/(^|=)core\.hookspath(=|$)/i.test(cfg || opt)) out.protectedHit = out.protectedHit || 'git -c core.hooksPath';
   }
   let sub = args[k];
   let rest = args.slice(k + 1);
+  if (sub && /[$`]/.test(sub)) {
+    const e = expandPath(sub, ctx);
+    if (e.resolved) sub = e.value;
+    else { out.gitCommit = true; return; } // unknown subcommand: it could be commit
+  }
+  if (ctx.gitAliases) ctx.gitAliases.forEach((v, name) => { if (!(name in aliases)) aliases[name] = v; });
   for (let guard = 0; guard < 6 && sub; guard++) {
     let val = Object.prototype.hasOwnProperty.call(aliases, sub.toLowerCase()) ? aliases[sub.toLowerCase()] : undefined;
     if (val === undefined && !GIT_BUILTINS.has(sub)) val = lookupGitAlias(sub, ctx);
@@ -974,7 +1114,17 @@ function analyzeGit(args, out, ctx, depth) {
     const reading = rest.some((a) => /^--(get|get-all|get-regexp|list)$/.test(a) || a === '-l');
     const unsetting = rest.some((a) => /^--(unset|unset-all|replace-all|edit)$/.test(a) || a === '-e');
     if (ki !== -1 && !reading && (unsetting || rest[ki + 1] !== undefined)) out.protectedHit = out.protectedHit || 'git config core.hooksPath';
+    const ai = rest.findIndex((a) => /^alias\..+/i.test(a));
+    if (ai !== -1 && !reading && rest[ai + 1] !== undefined) ctx.gitAliases.set(rest[ai].slice(6).toLowerCase(), rest[ai + 1]);
   }
+  const everything = rest.some((a) => /^(\.|\.\/|:\/|\*)$/.test(a));
+  if (sub === 'checkout' && everything) markDelete(out, 'git checkout of the whole tree');
+  if (sub === 'restore' && everything && (!has(/^(--staged|-S)$/) || has(/^(--worktree|-W)$/))) markDelete(out, 'git restore of the whole tree');
+  if (sub === 'stash' && rest[0] === 'clear') markDelete(out, 'git stash clear');
+  if (sub === 'filter-branch' || sub === 'filter-repo') markDelete(out, `git ${sub}`);
+  if (sub === 'reflog' && rest[0] === 'expire' && has(/^--expire(-unreachable)?=(now|all)$/)) markDelete(out, 'git reflog expire');
+  if (sub === 'rm' && everything && shortHas('r') && !rest.includes('--cached')) markDelete(out, 'git rm -r of the whole tree');
+  if (sub === 'rm' || sub === 'mv') nonOptions(rest).forEach((f) => out.mutates.push(located(f, ctx)));
   checkGitExfil(sub, rest, configs, out, ctx, gitCwd);
   if (sub === 'commit' || sub === 'commit-tree') out.gitCommit = true;
   if (sub === 'merge' && !has(/^--(abort|quit|ff-only|no-commit|squash)$/)) out.gitCommit = true;
@@ -1073,20 +1223,74 @@ function recordBuiltinAssignments(cmd, args, info) {
   if (cmd === 'unset') { args.forEach((a) => { if (!a.startsWith('-')) info.unset.add(a); }); }
 }
 
+// Run nested text the way a subshell does: its cd does not move the caller.
+function analyzeNested(src, out, depth, ctx) {
+  const saved = [ctx.cwd, ctx.cwdUnknown];
+  analyze(src, out, depth + 1, ctx);
+  [ctx.cwd, ctx.cwdUnknown] = saved;
+}
+
+// Commands that only read; naming a gate state file in one of them is not tampering.
+const READERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'cat', 'head', 'tail', 'less', 'more', 'ls', 'stat',
+  'wc', 'echo', 'printf', 'diff', 'file', 'test', '[', 'git', 'sed', 'get-content', 'select-string', 'type']);
+const PROC_DEV_RE = /^\/dev\/(sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d|r?disk\d|mmcblk\d)/;
+
+function netRedirect(t, out, ctx) {
+  const m = /^\/dev\/(?:tcp|udp)\/([^/]+)\//.exec(t);
+  if (m && exfilConfig(ctx).enabled && !hostAllowed(m[1], ctx)) setExfil(out, `data sent through /dev/tcp to ${m[1]}`);
+}
+
 function analyze(src, out, depth, ctx) {
   if (!src) return;
   if (depth > MAX_DEPTH) { ctx.unsure = true; return; }
   const { segments, subs } = tokenize(src, ctx);
-  subs.forEach((s) => analyze(s, out, depth + 1, ctx));
+  subs.forEach((s) => analyzeNested(s, out, depth, ctx));
+  // f(){ git "$@"; }: a later "f commit" is a git commit.
+  const fnRe = /([A-Za-z_][\w-]*)\s*\(\s*\)\s*\{[^}]*\bgit\b/g;
+  for (let m; (m = fnRe.exec(src));) ctx.gitFunctions.add(m[1]);
 
   segments.forEach((seg) => {
+    seg.redirs.concat(seg.inFiles).forEach((t) => netRedirect(t, out, ctx));
     seg.redirs.forEach((t) => {
-      if (!/^\/dev\//.test(t)) out.targets.push(t);
+      if (PROC_DEV_RE.test(t)) markDelete(out, `write to ${t}`);
+      if (!/^\/dev\//.test(t)) out.targets.push(located(t, ctx));
     });
-    const w = stripPrefix(seg.words, ctx.info);
+    let w = stripPrefix(seg.words, ctx.info);
+    // Assignments that stand alone (or follow export) keep their value for the rest of the line.
+    const declares = w.length && DECLARERS.has(basename(w[0]));
+    if (!w.length || declares) {
+      (declares ? w.slice(1) : seg.words).forEach((a) => {
+        const m = /^([A-Za-z_]\w*)=(.*)$/s.exec(a);
+        if (!m) return;
+        const e = expandPath(m[2], ctx);
+        if (e.resolved) ctx.vars.set(m[1], e.value);
+        else ctx.vars.delete(m[1]);
+      });
+    }
+    if (!w.length) return;
+    if (ctx.shellAliases.has(w[0])) w = simpleWords(ctx.shellAliases.get(w[0]), ctx).concat(w.slice(1));
     if (!w.length) return;
     const cmd = basename(w[0]);
     const args = w.slice(1);
+    if (cmd === 'alias' || cmd === 'set-alias') {
+      args.forEach((a) => { const m = /^([^=\s]+)=(.*)$/s.exec(a); if (m) ctx.shellAliases.set(m[1], m[2]); });
+      if (cmd === 'set-alias' && args.length > 1) ctx.shellAliases.set(args[args.length - 2], args[args.length - 1]);
+    }
+    if (ctx.gitFunctions.has(w[0])) analyzeGit(args, out, ctx, depth);
+    if (cmd === 'cd' || cmd === 'pushd' || cmd === 'set-location' || cmd === 'sl' || cmd === 'chdir') {
+      const to = nonOptions(args)[0];
+      const e = expandPath(to === undefined ? '~' : to, ctx);
+      if (e.resolved && to !== '-') ctx.cwd = path.resolve(ctx.cwd, e.value);
+      else ctx.cwdUnknown = true;
+    }
+    if (cmd === 'for' || cmd === 'select' || cmd === 'read') args.forEach((a) => ctx.vars.delete(a));
+    const onlyFinds = cmd === 'find' && !args.some((a) => /^-(delete|exec|execdir|ok|okdir)$/.test(a));
+    if (!READERS.has(cmd) && !onlyFinds && seg.words.concat(seg.stdin).some((a) => STATE_NAME_RE.test(a))) {
+      out.protectedHit = out.protectedHit || 'names a Dev-OS gate state file';
+    }
+    if (cmd === 'sed' && args.some((a) => /^-[a-zA-Z]*i|^--in-place/.test(a)) && args.some((a) => STATE_NAME_RE.test(a))) {
+      out.protectedHit = out.protectedHit || 'edits a Dev-OS gate state file';
+    }
 
     recordBuiltinAssignments(cmd, args, ctx.info);
 
@@ -1114,6 +1318,8 @@ function analyze(src, out, depth, ctx) {
     const dv = devosArgs(w);
     if (dv) {
       if (dv[0] === 'commit') out.commitSh.push('noncanonical');
+      if (dv[0] === 'commit-policy' && dv[1] && !/^(-|human$|status$|show$)/.test(dv[1])) out.devosAdmin = `devos commit-policy ${dv[1]}`;
+      if (dv[0] === 'skill' && dv[1] === 'trust') out.devosAdmin = 'devos skill trust';
       if (dv[0] === 'remotes' && dv[1] && dv[1] !== 'list') setExfil(out, `devos remotes ${dv[1]}`, 'push');
       if ((dv[0] === 'auto' || dv[0] === 'run') && dv.some((a) => a === '--resume' || a === '--reset')) out.autoResume = true;
     }
@@ -1129,7 +1335,7 @@ function analyze(src, out, depth, ctx) {
     if (SHELLS.has(cmd)) {
       const ci = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
       if (ci !== -1) {
-        if (args[ci + 1] !== undefined) analyze(args[ci + 1], out, depth + 1, ctx);
+        if (args[ci + 1] !== undefined) analyzeNested(args[ci + 1], out, depth, ctx);
         return;
       }
       const readsStdin = args.some((a) => /^-[a-zA-Z]*s[a-zA-Z]*$/.test(a)) || nonOptions(args).length === 0;
@@ -1152,7 +1358,23 @@ function analyze(src, out, depth, ctx) {
     if (PTY_WRAPPERS.has(cmd)) {
       const text = normalizeRaw(args.join(' '));
       if (/commit\.sh|(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)/.test(text)) out.gitCommit = true;
+      const ci = args.findIndex((a) => /^-[a-zA-Z]*c$/.test(a));
+      if (ci !== -1 && args[ci + 1] !== undefined) analyzeNested(args[ci + 1], out, depth, ctx);
     }
+    if (cmd === 'powershell' || cmd === 'pwsh') {
+      const ci = args.findIndex((a) => /^[-/](c|com|comm|comma|comman|command)$/i.test(a));
+      if (args.some((a) => /^[-/](e|ec|en|enc|encod\w*)$/i.test(a))) markDelete(out, 'powershell -EncodedCommand (cannot be checked)');
+      else if (ci !== -1) analyzeNested(psNormalize(args.slice(ci + 1).join(' ')), out, depth, ctx);
+      else if (!args.some((a) => /^-f(ile)?$/i.test(a)) && nonOptions(args).length) analyzeNested(psNormalize(args[args.length - 1]), out, depth, ctx);
+      return;
+    }
+    if (cmd === 'cmd') {
+      const ci = args.findIndex((a) => /^\/\/?[ck]$/i.test(a));
+      if (ci !== -1) analyzeNested(args.slice(ci + 1).join(' ').replace(/\\/g, '/'), out, depth, ctx);
+      return;
+    }
+    if (cmd === 'apply_patch' || cmd === 'applypatch') { parsePatch(args.concat(seg.stdin).join('\n'), out, ctx); return; }
+    windowsCommands(cmd, args, seg, out, ctx);
     if (cmd === 'find') {
       for (let k = 0; k < args.length; k++) {
         if (/^-(exec|execdir|ok|okdir)$/.test(args[k])) {
@@ -1172,6 +1394,8 @@ function analyze(src, out, depth, ctx) {
     if (si !== -1) {
       const sub = w.slice(si);
       const b = basename(sub[0]);
+      const statements = sqlTextFor(seg, sub.slice(1), ctx).split(';');
+      if (statements.some((q) => /\bDELETE\s+FROM\s+[\w."`[\]]+/i.test(q) && !/\bWHERE\b/i.test(q))) markDelete(out, 'SQL DELETE without WHERE');
       if (b === 'db' && sub[1] === 'reset') out.destructive = out.destructive || 'supabase db reset';
       const text = sqlTextFor(seg, sub.slice(1), ctx);
       if (SQL_DESTRUCTIVE_RE.test(text)) out.destructive = out.destructive || 'SQL DROP/TRUNCATE';
@@ -1194,18 +1418,10 @@ function analyze(src, out, depth, ctx) {
           if (/f/.test(a)) force = true;
         }
       });
-      if (recursive && force) {
-        const targets = nonOptions(args);
-        let bad = targets.find((t) => /^(\/|~|\$HOME|\$\{HOME\}|\*|\.\.(\/|$)|\.\/?\*?$)/.test(t));
-        if (!bad) {
-          bad = targets.find((t) => {
-            const e = expandPath(t, ctx);
-            if (!e.resolved || e.value === t) return false;
-            const abs = path.resolve(ctx.cwd, e.value);
-            return isWithin(ctx.root, abs) || !isWithin(abs, ctx.root);
-          });
-        }
-        if (bad) out.destructive = out.destructive || `rm -rf ${bad}`;
+      nonOptions(args).forEach((f) => out.mutates.push(located(f, ctx)));
+      if (recursive) {
+        const bad = nonOptions(args).find((t) => unsafeDelete(t, ctx));
+        if (bad) markDelete(out, `rm -r${force ? 'f' : ''} ${bad}`);
       }
       return;
     }
@@ -1215,23 +1431,37 @@ function analyze(src, out, depth, ctx) {
 
     // Paths the command moves, deletes or re-permissions: checked only against the
     // protected gate-state paths (.git/devos-*, .git/hooks/*), never against the file gates.
-    if (MUTATORS.has(cmd)) nonOptions(args).forEach((f) => out.mutates.push(f));
+    if (MUTATORS.has(cmd)) nonOptions(args).forEach((f) => out.mutates.push(located(f, ctx)));
 
     // Write targets for the file gates.
     const files = nonOptions(args);
+    const write = (f) => out.targets.push(located(f, ctx));
+    // "cp x dir/" writes dir/x, not dir.
+    const into = (dir, sources) => {
+      let isDir = /\/$/.test(dir);
+      try { isDir = isDir || fs.statSync(path.resolve(ctx.cwd, expandPath(dir, ctx).value)).isDirectory(); } catch (e) { /* a new file */ }
+      if (isDir) sources.forEach((f) => write(`${dir.replace(/\/+$/, '')}/${path.basename(f)}`));
+      else write(dir);
+    };
     if (cmd === 'touch' || cmd === 'tee' || cmd === 'truncate') {
-      files.forEach((f) => out.targets.push(f));
+      files.forEach(write);
     } else if (cmd === 'cp' || cmd === 'mv' || cmd === 'install' || cmd === 'ln' || cmd === 'rsync') {
       const t = args.indexOf('-t');
-      if (t !== -1 && args[t + 1]) out.targets.push(args[t + 1]);
-      else if (files.length >= 2) out.targets.push(files[files.length - 1]);
+      if (t !== -1 && args[t + 1]) into(args[t + 1], files.filter((f) => f !== args[t + 1]));
+      else if (files.length >= 2) into(files[files.length - 1], files.slice(0, -1));
+      // A link to a gate folder would let a later write go around the check.
+      if (cmd === 'ln') files.slice(0, files.length > 1 ? -1 : 1).forEach((f) => out.mutates.push(located(f, ctx)));
     } else if ((cmd === 'sed' || cmd === 'perl') && args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith('--in-place'))) {
       const hasScriptFlag = args.some((a) => a === '-e' || /^-[a-zA-Z]*e$/.test(a));
-      (hasScriptFlag ? files : files.slice(1)).forEach((f) => out.targets.push(f));
+      (hasScriptFlag ? files : files.slice(1)).forEach(write);
     } else if (cmd === 'dd') {
-      args.forEach((a) => { if (a.startsWith('of=')) out.targets.push(a.slice(3)); });
-    } else if (/write|create/i.test(cmd)) {
-      files.forEach((f) => out.targets.push(f));
+      args.forEach((a) => {
+        if (!a.startsWith('of=')) return;
+        if (PROC_DEV_RE.test(a.slice(3))) markDelete(out, `dd of=${a.slice(3)}`);
+        else write(a.slice(3));
+      });
+    } else if (/write|create/i.test(cmd) && !/^(set-content|add-content|new-item)$/.test(cmd)) {
+      files.forEach(write);
     }
   });
 }
@@ -1274,6 +1504,7 @@ function fallbackCommitSh(t) {
 }
 const MARKER_RE = new RegExp(`\\b(${AGENT_MARKERS.join('|')})\\b`);
 const COMMIT_TOOL_RE = new RegExp(`commit\\.sh|\\.agents\\S*commit\\.js|${B}git([^A-Za-z0-9_.-]|$)`);
+const DEVOS_SENSITIVE_RE = /devos(\.js)?(@[^ \t]*)?[ \t]+(commit-policy|skill[ \t]+trust|remotes|commit|auto)\b/;
 const PTY_FB_RE = new RegExp(`${B}(script|expect|unbuffer|socat|empty|ptyrun|pty)[ \\t]`);
 const ENV_CLEAR_RE = /(^|[^A-Za-z0-9_.-])(env[ \t]+(-[A-Za-z]*i|--ignore-environment|-[ \t])|exec[ \t]+-[A-Za-z]*c)/;
 
@@ -1286,7 +1517,7 @@ function fallbackScan(raw, out) {
     if (re.test(t)) { out.destructive = out.destructive || why; break; }
   }
   if (FB_APPROVAL_RE.test(t)) out.approval = true;
-  if ((MARKER_RE.test(t) || ENV_CLEAR_RE.test(t)) && COMMIT_TOOL_RE.test(t)) out.markerTamper = true;
+  if ((MARKER_RE.test(t) || ENV_CLEAR_RE.test(t)) && (COMMIT_TOOL_RE.test(t) || DEVOS_SENSITIVE_RE.test(t))) out.markerTamper = true;
   if (PTY_FB_RE.test(t) && COMMIT_TOOL_RE.test(t)) out.gitCommit = true;
   out.commitSh.push(...fallbackCommitSh(t));
   if (FB_PUSH_RE.test(t)) out.gitPush = true;
@@ -1329,8 +1560,9 @@ function relTarget(ctx, t) {
 
 // Dev-OS gate state the agent must not write, move or delete: the TRIVIAL budget and session
 // stamp (.git/devos-*) and the git hooks (.git/hooks/*, the commit-gate backstop).
-const PROTECTED_RE = /(^|\/)(\.git\/(worktrees\/[^/]+\/)?(devos-[^/]*|hooks(\/.*)?)|\.agents\/config\.json)$/;
-const STATE_NAME_RE = /devos-(trivial-budget|session-stamp|commit-ticket|commit-grant)/;
+// Matched without case: on macOS and Windows .GIT/Hooks is the same folder.
+const PROTECTED_RE = /(^|\/)(\.git\/(worktrees\/[^/]+\/)?(devos-[^/]*|hooks(\/.*)?)|\.agents\/config\.json)$/i;
+const STATE_NAME_RE = /devos-(trivial-budget|session-stamp|commit-ticket|commit-grant)/i;
 function protectedPaths(cands, ctx) {
   const hits = [];
   cands.forEach((t) => {
@@ -1343,11 +1575,75 @@ function protectedPaths(cands, ctx) {
         const abs = realish(path.resolve(ctx.cwd, e.value)).replace(/\/+$/, '');
         hit = PROTECTED_RE.test(abs) || STATE_NAME_RE.test(abs);
       } else {
-        hit = /\.git\/(worktrees\/[^/]+\/)?(devos-|hooks(\/|$))/.test(raw);
+        hit = /(^|\/)\.git\//i.test(raw);
       }
     }
     if (hit && !hits.includes(t)) hits.push(t);
   });
+  return hits;
+}
+
+// The gates' own code and the settings that switch them on. A person may want these changed,
+// so they are put to the person instead of refused outright.
+const GUARDED_RE = /^(\.agents\/(hooks|scripts)(\/.*)?|\.agents\/(manifest\.json|skills\.lock|hooks\.json)|\.claude\/(settings[^/]*\.json|hooks(\/.*)?)|\.codex\/(hooks\.json|config\.toml)|\.cursor\/hooks\.json|\.opencode\/plugins?(\/.*)?|\.husky\/(_(\/.*)?|pre-commit|pre-merge-commit|devos-[^/]*)|.*\.devos-chained|\.git\/config)$/i;
+// Moving or deleting one of these folders takes the files above with it.
+const GUARDED_DIR_RE = /^\.(agents|claude|codex|cursor|opencode|git|husky)$/i;
+// Source folders that the Dev-OS repository itself develops.
+const SOURCE_OWN_RE = /^\.agents\/(hooks|scripts)\//i;
+const GLOB_SAMPLES = ['.git', '.git/hooks', '.git/hooks/pre-commit', '.git/config', '.agents', '.agents/hooks',
+  '.agents/hooks/pre-tool-use.sh', '.agents/manifest.json', '.agents/config.json', '.claude', '.claude/settings.json'];
+
+// Does a glob such as .git/hoo*/pre-commit reach a protected file?
+function globHitsProtected(t, ctx) {
+  const e = expandPath(t, ctx);
+  let v = e.value.replace(/^(\.\/)+/, '');
+  if (path.isAbsolute(v) || ctx.cwd !== ctx.root) v = path.relative(ctx.root, path.resolve(ctx.cwd, v)).split(path.sep).join('/');
+  const parts = v.split('/');
+  return GLOB_SAMPLES.some((sample) => {
+    const want = sample.split('/');
+    return want.length === parts.length && parts.every((seg, i) => {
+      if (/^[*?[]/.test(seg) && want[i].startsWith('.')) return false;
+      const re = seg.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+      try { return new RegExp(`^${re}$`, 'i').test(want[i]); } catch (err) { return false; }
+    });
+  });
+}
+
+// True only in the Dev-OS source repository. Read from the last commit, which an agent cannot
+// make on its own, so creating these files in a project does not switch the guard off.
+function isSourceRepo(ctx) {
+  if (ctx.sourceRepo === undefined) {
+    let name = '';
+    try { name = JSON.parse(gitOut(['show', 'HEAD:package.json'], ctx.root)).name; } catch (e) { /* not ours */ }
+    ctx.sourceRepo = name === '@olives/devos' && gitOut(['cat-file', '-t', 'HEAD:bin/devos.js'], ctx.root) === 'blob';
+  }
+  return ctx.sourceRepo;
+}
+
+function guardedPaths(writes, mutates, ctx) {
+  const hits = [];
+  const root = realish(ctx.root);
+  const home = ctx.home ? realish(ctx.home) : '';
+  const check = (t, moved) => {
+    if (typeof t !== 'string' || !t) return;
+    const e = expandPath(t, ctx);
+    let hit = false;
+    if (!e.resolved) hit = /(^|\/)(\.agents\/(hooks|scripts|manifest)|\.claude\/settings)/i.test(t);
+    else if (/[*?[]/.test(e.value) && globHitsProtected(t, ctx)) hit = true;
+    else {
+      const abs = realish(path.resolve(ctx.cwd, e.value));
+      const rel = path.relative(root, abs).split(path.sep).join('/');
+      if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
+        hit = GUARDED_RE.test(rel) || (moved && GUARDED_DIR_RE.test(rel));
+        if (hit && SOURCE_OWN_RE.test(rel) && isSourceRepo(ctx)) hit = false;
+      } else if (home) {
+        hit = /^\.claude\/settings[^/]*\.json$/i.test(path.relative(home, abs).split(path.sep).join('/'));
+      }
+    }
+    if (hit && !hits.includes(t)) hits.push(t);
+  };
+  writes.forEach((t) => check(t, false));
+  mutates.forEach((t) => check(t, true));
   return hits;
 }
 function sessionId(input) {
@@ -1421,6 +1717,15 @@ function normalizeHarnessPayload(input) {
   if (typeof input.session_id !== 'string' && typeof input.conversationId === 'string') input.session_id = input.conversationId;
   if (typeof input.hook_event_name !== 'string' && typeof input.hookEventName === 'string') input.hook_event_name = input.hookEventName;
 
+  // OpenCode 2 (opencode.ai/docs/tools): edit {path, oldString, newString, replaceAll}.
+  const oc = input.tool_input;
+  if (oc && typeof oc === 'object') {
+    if (typeof oc.oldString === 'string' && typeof oc.old_string !== 'string') oc.old_string = oc.oldString;
+    if (typeof oc.newString === 'string' && typeof oc.new_string !== 'string') oc.new_string = oc.newString;
+    if (oc.replaceAll === true) oc.replace_all = true;
+    if (input.tool_name === 'edit' && typeof oc.old_string === 'string') input.tool_name = 'Edit';
+  }
+
   // Cursor's shell hook: the command sits at the top level with no tool named.
   if (typeof input.tool_name !== 'string' && typeof input.command === 'string') {
     input.tool_name = 'Bash';
@@ -1484,16 +1789,53 @@ const CONTENT_ARGS = ['content', 'new_string', 'newString', 'CodeContent', 'code
 function writesItsFilePath(toolName, ti) {
   const t = String(toolName || '').toLowerCase();
   if (!t) return true;
+  if (ti && ti.command === 'view' && /str_?replace/.test(t)) return false;
   if (WRITE_TOOLS.has(t)) return true;
   if (READ_ONLY_TOOLS.has(t)) return false;
   return Boolean(ti && CONTENT_ARGS.some((k) => typeof ti[k] === 'string' || Array.isArray(ti[k])));
+}
+
+const SHELL_TOOL_RE = /^(bash|shell|powershell|pwsh|exec|exec_command|shell_command|local_shell|run_command|run_shell_command|terminal)$/i;
+const PATCH_TOOL_RE = /^(apply_?patch|patch)$/i;
+
+// The command line of a shell tool, whatever its type. null: a type Dev-OS cannot read.
+function commandText(toolName, ti) {
+  let c = ti.command;
+  if (c === undefined && SHELL_TOOL_RE.test(toolName)) c = ti.cmd;
+  if (typeof c === 'string') return c;
+  if (c === undefined || c === null) return '';
+  if (Array.isArray(c) && c.every((x) => typeof x === 'string' || typeof x === 'number')) {
+    const a = c.map(String);
+    if (a.length === 3 && SHELLS.has(basename(a[0])) && /^-[a-z]*c$/i.test(a[1])) return a[2];
+    return a.map(shq).join(' ');
+  }
+  return SHELL_TOOL_RE.test(toolName) ? null : '';
+}
+
+// Files that move and delete tools (MCP file servers among them) change.
+function fileOperation(toolName, ti, out) {
+  if (!/(move|rename|delete|remove|trash|copy)/i.test(toolName) || SHELL_TOOL_RE.test(toolName)) return;
+  const copy = /copy/i.test(toolName);
+  ['source', 'source_path', 'sourcePath', 'old_path', 'oldPath', 'from', 'path', 'paths', 'file_path',
+    'destination', 'destination_path', 'destinationPath', 'new_path', 'newPath', 'to', 'target'].forEach((k) => {
+    [].concat(ti[k] === undefined ? [] : ti[k]).forEach((v) => {
+      if (typeof v !== 'string' || !v) return;
+      const dest = /^(destination|new|to$|target)/.test(k);
+      if (dest) out.targets.push(v);
+      if (!copy) out.mutates.push(v);
+    });
+  });
 }
 
 function buildLines(input, parseMode) {
   input = normalizeHarnessPayload(input);
   const ti = (input && typeof input.tool_input === 'object' && input.tool_input) || {};
   const toolName = typeof input.tool_name === 'string' ? input.tool_name : '';
-  const command = typeof ti.command === 'string' ? ti.command : '';
+  const isPatch = PATCH_TOOL_RE.test(toolName);
+  let command = isPatch ? '' : commandText(toolName, ti);
+  const unreadable = command === null;
+  command = command || '';
+  if (/^(powershell|pwsh)$/i.test(toolName)) command = psNormalize(command);
   let filePath = '';
   if (typeof ti.file_path === 'string') filePath = ti.file_path;
   else if (typeof ti.notebook_path === 'string') filePath = ti.notebook_path;
@@ -1503,12 +1845,23 @@ function buildLines(input, parseMode) {
   const ctx = {
     cwd, root, home: process.env.HOME || '',
     unsure: false, stdinShell: false, arith: [], braces: [],
+    cwd0: cwd, cwdUnknown: false, command, vars: new Map(), gitAliases: new Map(), shellAliases: new Map(), gitFunctions: new Set(),
     info: { assigned: new Set(), unset: new Set(), clearEnv: false, indirect: false }
   };
   const out = { gitCommit: false, destructive: '', targets: [], mutates: [], approval: false, markerTamper: false, protectedHit: '', commitSh: [], exfil: '', exfilKind: '', gitPush: false, ctx };
 
+  if (unreadable) out.destructive = 'a command in a format Dev-OS cannot read';
+  if (isPatch) {
+    const texts = [ti.command, ti.input, ti.patch, ti.patchText, ti.patch_text, ti.diff]
+      .map((v) => (Array.isArray(v) ? v.join('\n') : v)).filter((v) => typeof v === 'string' && v);
+    const read = texts.reduce((n, v) => n + parsePatch(v, out, ctx), 0);
+    if (!read && (texts.length || !filePath)) out.destructive = out.destructive || 'a patch with no file header Dev-OS can read';
+  }
+  fileOperation(toolName, ti, out);
   if (command) {
     analyze(command, out, 0, ctx);
+    ctx.cwd = cwd;
+    if (/GIT_CONFIG[A-Z0-9_]*=[^;&|\n]*core\.hookspath/i.test(normalizeRaw(command))) out.protectedHit = out.protectedHit || 'core.hooksPath through GIT_CONFIG';
 
     // Arithmetic and ${NAME:=value} assignments.
     const nameAssign = (text, name) => new RegExp(`(^|[^A-Za-z0-9_])${name}\\s*([-+*/%&|^]|<<|>>)?=(?!=)|(\\+\\+|--)\\s*${name}\\b|\\b${name}\\s*(\\+\\+|--)`).test(text);
@@ -1524,16 +1877,16 @@ function buildLines(input, parseMode) {
     if (APPROVAL_VARS.some((v) => ctx.info.assigned.has(v))) out.approval = true;
     if (ctx.info.indirect && /DEVOS_(HEADLESS|COMMIT|AGENT_COMMIT)/.test(norm)) out.approval = true;
     const tamper = ctx.info.clearEnv || AGENT_MARKERS.some((v) => ctx.info.assigned.has(v) || ctx.info.unset.has(v));
-    if (tamper && COMMIT_TOOL_RE.test(norm)) out.markerTamper = true;
+    if (tamper && (COMMIT_TOOL_RE.test(norm) || DEVOS_SENSITIVE_RE.test(norm))) out.markerTamper = true;
 
     if (ctx.unsure || ctx.stdinShell) fallbackScan(command, out);
-    if (STATE_NAME_RE.test(norm)) out.protectedHit = out.protectedHit || 'names a Dev-OS gate state file';
   }
   // FILE_PATH is still reported for every tool (the TRIVIAL fast path and the edit-size
   // checks read it); it only becomes a write TARGET when the tool actually writes it.
   if (filePath && writesItsFilePath(toolName, ti)) out.targets.unshift(filePath);
   const prot = protectedPaths(out.targets.concat(out.mutates), ctx);
   if (out.protectedHit) prot.unshift(out.protectedHit);
+  const guarded = guardedPaths(out.targets, out.mutates, ctx);
 
   const lines = [
     `PARSE=${parseMode}`,
@@ -1559,6 +1912,8 @@ function buildLines(input, parseMode) {
     `SESSION_ID=${sessionId(input)}`
   ];
   prot.forEach((p) => lines.push(`PROTECTED=${flat(p)}`));
+  guarded.forEach((p) => lines.push(`GUARDED=${flat(p)}`));
+  if (out.devosAdmin) lines.push(`DEVOS_ADMIN=${flat(out.devosAdmin)}`);
   if (toolName === 'Edit' && filePath) lines.push(...editStats(ti, path.resolve(cwd, filePath)));
   const seen = new Set();
   out.targets.forEach((t) => {
