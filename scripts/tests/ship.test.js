@@ -15,19 +15,20 @@ if (!fs.existsSync(SHIP)) {
 const run = (dir, flags = {}) => t.run(process.execPath, ['-e',
   `process.exitCode = require(${JSON.stringify(SHIP)}).runShip({ root: ${JSON.stringify(dir)}, flags: ${JSON.stringify(flags)} });`]);
 
-// Secrets are put together here so this file holds none.
-const stripe = ['sk', 'live', 'Qz7Rk2Lm9Tv4Xw8Bn3Jd6Hf1'].join('_');
-const sbSecret = ['sb', 'secret', 'Qz7Rk2Lm9Tv4Xw8Bn3Jd6Hf1'].join('_');
-const jwt = (claims) => [{ alg: 'HS256' }, claims].map((o) => Buffer.from(JSON.stringify(o)).toString('base64url')).join('.') + '.Qz7Rk2Lm9Tv4Xw8Bn3Jd6Hf1';
+// Secrets are made at run time so this file holds nothing that looks like one.
+const filler = require('crypto').createHash('sha256').update('ship test filler').digest('base64url').slice(0, 24);
+const stripe = ['sk', 'live', filler].join('_');
+const sbSecret = ['sb', 'secret', filler].join('_');
+const jwt = (claims) => [{ alg: 'HS256' }, claims].map((o) => Buffer.from(JSON.stringify(o)).toString('base64url')).join('.') + `.${filler}`;
 
 // ---- a vulnerable app -------------------------------------------------------------------------
 const bad = t.tempDir('ship-bad');
 t.git(bad, 'init', '-q', '-b', 'main');
 t.write(bad, 'package.json', '{"dependencies":{"next":"1","@supabase/supabase-js":"2"}}');
 t.write(bad, '.gitignore', 'dist/\n');
-t.write(bad, '.env', `NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY=${jwt({ role: 'service_role', iss: 'supabase' })}\nVITE_SUPABASE_KEY=${sbSecret}\nSESSION_SECRET=Qz7Rk2Lm9Tv4Xw8Bn3Jd6Hf1zz\n`);
+t.write(bad, '.env', `NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY=${jwt({ role: 'service_role', iss: 'supabase' })}\nVITE_SUPABASE_KEY=${sbSecret}\nSESSION_SECRET=${filler}zz\n`);
 t.write(bad, 'lib/pay.ts', `const a = 1;\nconst stripe = new Stripe('${stripe}');\n`);
-t.write(bad, 'dist/assets/app.js', 'var s="Qz7Rk2Lm9Tv4Xw8Bn3Jd6Hf1zz";\n');
+t.write(bad, 'dist/assets/app.js', `var s="${filler}zz";\n`);
 t.write(bad, 'supabase/migrations/001.sql', 'create table public.profiles (id uuid);\ncreate table if not exists "Orders" (id int);\nalter table "Orders" enable row level security;\ncreate policy "all" on "Orders" for update using (true);\n');
 t.write(bad, 'app/api/posts/route.ts', 'export async function DELETE(req) {\n  await supabase.from("posts").delete().eq("id", 1);\n}\n');
 t.write(bad, 'server.js', "app.use(cors({ origin: true, credentials: true }));\n");
@@ -54,7 +55,7 @@ check('CORS origin true with credentials', has('cors-credentials', 'server.js', 
 check('Django DEBUG', has('debug-on', 'mysite/settings.py', 1), r.out);
 check('.gitignore gaps', has('gitignore', '.gitignore', 1, 'warn'), r.out);
 const text = run(bad);
-const leaked = [stripe, sbSecret, 'Qz7Rk2Lm9Tv4Xw8Bn3Jd6Hf1'].filter((s) => (text.out + r.out).includes(s));
+const leaked = [stripe, sbSecret, filler].filter((s) => (text.out + r.out).includes(s));
 check('no secret value is ever printed', leaked.length === 0, `${leaked.length} leaked`);
 check('text output has tags and file:line', text.out.includes('[ FAIL ]') && text.out.includes('lib/pay.ts:2'), text.out);
 check('read-only', t.git(bad, 'status', '--porcelain').stdout === before);
@@ -64,7 +65,7 @@ const good = t.tempDir('ship-good');
 t.git(good, 'init', '-q', '-b', 'main');
 t.write(good, 'package.json', '{"dependencies":{"@supabase/supabase-js":"2"}}');
 t.write(good, '.gitignore', 'node_modules\n.env*\n!.env.example\ndist\n');
-t.write(good, '.env', `NEXT_PUBLIC_SUPABASE_URL=https://abc.supabase.co\nNEXT_PUBLIC_SUPABASE_ANON_KEY=${jwt({ role: 'anon' })}\nNEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_Qz7Rk2Lm9Tv4Xw8Bn3\nVITE_STRIPE_PUBLISHABLE_KEY=pk_live_Qz7Rk2Lm9Tv4Xw8Bn3Jd6Hf1\nNEXT_PUBLIC_PASSWORD_MIN_LENGTH=8\nVITE_MAPBOX_TOKEN=pk.abc\nSTRIPE_SECRET_KEY=${stripe}\nSUPABASE_SERVICE_ROLE_KEY=${sbSecret}\n`);
+t.write(good, '.env', `NEXT_PUBLIC_SUPABASE_URL=https://abc.supabase.co\nNEXT_PUBLIC_SUPABASE_ANON_KEY=${jwt({ role: 'anon' })}\nNEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_${filler}\nVITE_STRIPE_PUBLISHABLE_KEY=pk_live_${filler}\nNEXT_PUBLIC_PASSWORD_MIN_LENGTH=8\nVITE_MAPBOX_TOKEN=pk.abc\nSTRIPE_SECRET_KEY=${stripe}\nSUPABASE_SERVICE_ROLE_KEY=${sbSecret}\n`);
 t.write(good, '.env.test', 'SESSION_SECRET=not-a-real-one-123\n');
 t.git(good, 'add', '-f', '.env.test');
 t.write(good, 'web.env.ts', 'export {};\n');
