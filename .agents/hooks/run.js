@@ -30,7 +30,14 @@ const { spawnSync } = require('child_process');
 function gitBashCandidates(env) {
   const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432,
     'C:\\Program Files', 'C:\\Program Files (x86)'].filter(Boolean);
+  if (env.LOCALAPPDATA) roots.push(path.win32.join(env.LOCALAPPDATA, 'Programs'));
   const out = [];
+  // <Git>\cmd\git.exe is on PATH in the default install even when bash is not.
+  String(env.PATH || env.Path || '').split(';').filter((d) => /[\\/]git[\\/](cmd|bin|mingw64[\\/]bin)[\\/]?$/i.test(d)).forEach((d) => {
+    const root = d.replace(/[\\/](cmd|bin|mingw64[\\/]bin)[\\/]?$/i, '');
+    out.push(path.win32.join(root, 'bin', 'bash.exe'), path.win32.join(root, 'usr', 'bin', 'bash.exe'));
+  });
+  if (env.USERPROFILE) out.push(path.win32.join(env.USERPROFILE, 'scoop', 'apps', 'git', 'current', 'bin', 'bash.exe'));
   roots.forEach((r) => {
     out.push(path.win32.join(r, 'Git', 'bin', 'bash.exe'));
     out.push(path.win32.join(r, 'Git', 'usr', 'bin', 'bash.exe'));
@@ -55,6 +62,9 @@ function resolveHookShell(platform, env, exists) {
   const exts = win ? ['.exe', ''] : [''];
   for (const name of ['bash', 'sh']) {
     for (const dir of dirs) {
+      // System32\bash.exe and the WindowsApps alias start WSL, which has no /c/ paths and may
+      // have no distribution at all. They are never the shell these scripts need.
+      if (win && /[\\/](system32|sysnative|windowsapps)[\\/]?$/i.test(dir)) continue;
       for (const ext of exts) {
         const candidate = join(dir, name + ext);
         if (has(candidate)) return candidate;
@@ -121,6 +131,18 @@ function main(argv, env, platform) {
     failOpen('hook script not found: ' + scriptPath);
   }
 
+  // After a tool ran, record it in the local action log. This happens here, in the process that
+  // is already running, so the log costs no extra program per tool call.
+  let input = null;
+  if (script === 'post-tool-use.sh') {
+    try { input = fs.readFileSync(0, 'utf8'); } catch (e) { input = ''; }
+    try { require('./lib/action-log.js').logPayload(input, format, root); } catch (e) { /* never disturb the session */ }
+    try { require('./lib/auto-budget.js').tick(root, input); } catch (e) { /* same */ }
+    // Only file writes have a scanner behind them; everything else is done once it is logged.
+    if (!/"(file_path|filePath|Path|TargetFile|targetFile|command|input|patch)"/.test(input)
+      || !/\.(tsx|jsx|vue|svelte|html|sql)\b|\.env/i.test(input)) process.exit(0);
+  }
+
   const shell = resolveHookShell(platform, env);
   if (!shell) {
     failOpen('no POSIX shell found on this machine. Install Git for Windows (it ships bash), '
@@ -128,7 +150,8 @@ function main(argv, env, platform) {
   }
 
   const res = spawnSync(shell, ['-c', 'exec ' + shellQuote(toShellPath(scriptPath, platform))], {
-    stdio: 'inherit',
+    input: input === null ? undefined : input,
+    stdio: input === null ? 'inherit' : ['pipe', 'inherit', 'inherit'],
     env: Object.assign({}, env, {
       DEVOS_HOOK_FORMAT: format,
       DEVOS_PROJECT_ROOT: root,

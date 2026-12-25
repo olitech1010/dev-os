@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 18, command: npm test }
+          - { os: ubuntu-latest, node: 22, command: npm test }
+          - { os: macos-latest, node: 22, command: npm test }
+          # The smoke test drives bash directly. These files go through the same entry points a
+          # Windows user has: node, the hook launcher and the devos command.
+          - { os: windows-latest, node: 22, command: node scripts/run-tests.js --portable }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: ${{ matrix.command }}
+      - name: Evals
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        run: node scripts/eval-runner.js --reports-dir "$RUNNER_TEMP/evals"

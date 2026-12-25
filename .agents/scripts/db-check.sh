@@ -129,6 +129,7 @@ elif [ -d "$TARGET" ]; then
         -not -path "*/build/*" \
         -not -path "*/_backup/*" \
         -not -path "*/.agents/*" \
+        -not -path "*/.claude/skills/*" \
         -print0 2>/dev/null)
 fi
 

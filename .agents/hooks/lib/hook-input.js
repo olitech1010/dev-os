@@ -43,6 +43,13 @@
 //                             ask rule Bash(.agents/scripts/commit.sh *) matches. noncanonical: any
 //                             other spelling (bash/sh/source/./absolute path/expansion/eval/command
 //                             substitution), which would skip that prompt; callers block it
+//   COMMIT_AGENT=0|1          the canonical call passes --agent
+//   COMMIT_MSG_SHA=<sha256>   hash of the message after --agent, for the one-time commit ticket
+//   GIT_PUSH=0|1              command pushes to a remote
+//   EXFIL=<reason>            command sends the repo or files somewhere not allowlisted
+//                             (.agents/config.json exfiltration.allowedRemotes / allowedUploadHosts)
+//   EXFIL_KIND=push|other     push is refused; other may be approved by a human prompt
+//   AUTO_RESUME=0|1           command resumes or resets a budget-paused devos auto run
 //   MARKER_TAMPER=0|1         command unsets/overrides agent-shell markers (or clears the
 //                             environment) and also runs git or commit.sh
 //   DESTRUCTIVE=<reason>      empty when nothing destructive was found
@@ -61,6 +68,7 @@
 //                             multiplied by the occurrence count when replace_all is set
 //   EDIT_BYTES=<n>            old_string.length + new_string.length (times occurrences)
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -76,11 +84,14 @@ const MAX_SQL_FILE_BYTES = 2 * 1024 * 1024;
 //   CODEX_SANDBOX, CODEX_SANDBOX_NETWORK_DISABLED   openai/codex codex-rs/core/src/spawn.rs
 //   CODEX_THREAD_ID            openai/codex codex-rs/core/src/exec_env.rs
 //   CURSOR_AGENT               Cursor staff on forum.cursor.com (no official docs page)
+//   ANTIGRAVITY_AGENT, OPENCODE_CLIENT   @vercel/detect-agent (the harness docs do not list them)
 //   AI_AGENT                   generic convention (@vercel/detect-agent); set by Claude Code
 const AGENT_MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'GEMINI_CLI', 'CODEX_SANDBOX',
-  'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'AI_AGENT'];
+  'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'ANTIGRAVITY_AGENT', 'OPENCODE_CLIENT', 'AI_AGENT'];
 const APPROVAL_VARS = ['DEVOS_HEADLESS_COMMIT', 'DEVOS_COMMIT_APPROVED', 'DEVOS_AGENT_COMMIT'];
 const COMMIT_SH_CANONICAL = '.agents/scripts/commit.sh';
+// The same gate for shells that cannot start a .sh file (PowerShell, cmd.exe).
+const COMMIT_JS_CANONICAL = '.agents/scripts/commit.js';
 
 function flat(v) {
   if (v === undefined || v === null) return '';
@@ -765,19 +776,177 @@ function simpleWords(text, ctx) {
   return t.segments.length ? t.segments[0].words : [];
 }
 
+// ---------------------------------------------------------------------------
+// Exfiltration gate: where may an agent send this repository or its files?
+// Policy lives in .agents/config.json (human-owned; tool calls cannot write it):
+//   { "exfiltration": { "enabled": true, "allowedRemotes": [...], "allowedUploadHosts": [...] } }
+// Without allowedRemotes, a push may only go to a remote already configured in the clone.
+// ---------------------------------------------------------------------------
+
+function exfilConfig(ctx) {
+  if (ctx.exfil) return ctx.exfil;
+  let c = {};
+  try { c = JSON.parse(fs.readFileSync(path.join(ctx.root, '.agents', 'config.json'), 'utf8')).exfiltration || {}; } catch (e) { /* defaults */ }
+  ctx.exfil = {
+    enabled: c.enabled !== false,
+    remotes: Array.isArray(c.allowedRemotes) ? c.allowedRemotes.map(normalizeRemote) : null,
+    hosts: Array.isArray(c.allowedUploadHosts) ? c.allowedUploadHosts.map((h) => String(h).toLowerCase()) : []
+  };
+  return ctx.exfil;
+}
+
+// github.com/owner/repo for every spelling of the same remote. Paths keep their case.
+function normalizeRemote(url) {
+  let u = String(url || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').replace(/\.git$/, '');
+  const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/\/)(.+)$/.exec(u);
+  if (scp && !/^[A-Za-z]$/.test(scp[1])) return `${scp[1].toLowerCase()}/${scp[2].replace(/^\/+/, '')}`;
+  const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?\/(.*)$/i.exec(u);
+  if (m) return `${m[1].toLowerCase()}/${m[2]}`;
+  return u;
+}
+
+function setExfil(out, reason, kind) {
+  if (out.exfil && out.exfilKind === 'push') return;
+  out.exfil = reason;
+  out.exfilKind = kind || 'other';
+}
+
+function gitOut(args, cwd) {
+  try {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 1500 });
+    return r.status === 0 ? r.stdout.trim() : '';
+  } catch (e) { return ''; }
+}
+
+function checkPushTarget(dest, out, ctx, cwd) {
+  const cfg = exfilConfig(ctx);
+  if (!cfg.enabled) return;
+  let name = dest;
+  if (!name) {
+    const branch = gitOut(['symbolic-ref', '--short', '-q', 'HEAD'], cwd);
+    name = (branch && gitOut(['config', '--get', `branch.${branch}.pushRemote`], cwd)) ||
+      gitOut(['config', '--get', 'remote.pushDefault'], cwd) ||
+      (branch && gitOut(['config', '--get', `branch.${branch}.remote`], cwd)) || 'origin';
+  }
+  if (/[$`]/.test(name)) { setExfil(out, `git push to a remote that cannot be resolved (${name})`, 'push'); return; }
+  const urls = gitOut(['remote', 'get-url', '--push', '--all', name], cwd).split('\n').filter(Boolean);
+  if (cfg.remotes) {
+    const bad = (urls.length ? urls : [name]).find((u) => !cfg.remotes.includes(normalizeRemote(u)));
+    if (bad) setExfil(out, `git push to a remote that is not allowlisted (${redactUrl(bad)})`, 'push');
+  } else if (!urls.length) {
+    setExfil(out, `git push to a remote this clone does not have (${redactUrl(name)})`, 'push');
+  }
+}
+
+function redactUrl(u) { return String(u).replace(/(:\/\/)[^@/]+@/, '$1'); }
+
+// Options of `git push` that take a separate value.
+const PUSH_OPTS_WITH_ARG = /^(-o|--push-option|--receive-pack|--exec|--repo)$/;
+function checkGitExfil(sub, rest, configs, out, ctx, cwd) {
+  if (!exfilConfig(ctx).enabled) return;
+  const inlineRemote = configs.find((c) => /^(remote\.|url\.|branch\..*remote)/i.test(c));
+  if (sub === 'push' || sub === 'send-pack' || (sub === 'subtree' && rest[0] === 'push')) {
+    out.gitPush = true;
+    if (inlineRemote) { setExfil(out, 'git push with an inline remote override', 'push'); return; }
+    if (rest.includes('--mirror')) { setExfil(out, 'git push --mirror', 'push'); return; }
+    let dest = '';
+    for (let k = sub === 'subtree' ? 1 : 0; k < rest.length; k++) {
+      const a = rest[k];
+      if (/^--repo=/.test(a)) { dest = a.slice(7); break; }
+      if (a === '--repo') { dest = rest[k + 1] || ''; break; }
+      if (PUSH_OPTS_WITH_ARG.test(a) || (sub === 'subtree' && (a === '-P' || a === '--prefix'))) { k++; continue; }
+      if (!a.startsWith('-')) { dest = a; break; }
+    }
+    checkPushTarget(dest, out, ctx, cwd);
+  }
+  if (sub === 'remote' && (rest.includes('add') || rest.includes('set-url'))) setExfil(out, `git remote ${rest.includes('add') ? 'add' : 'set-url'}`);
+  if (sub === 'config' && !rest.some((a) => /^--(get|get-all|get-regexp|list|unset|unset-all)$/.test(a) || a === '-l' || a === 'get' || a === 'list')) {
+    const ki = rest.findIndex((a) => /^(remote\..+\.(url|pushurl)|url\..+\.(insteadof|pushinsteadof)|remote\.pushdefault)$/i.test(a));
+    if (ki !== -1 && rest[ki + 1] !== undefined) setExfil(out, `git config ${rest[ki]}`);
+  }
+  if (sub === 'clone' && rest.includes('--mirror')) setExfil(out, 'git clone --mirror');
+  if (sub === 'bundle' && rest[0] === 'create') setExfil(out, 'git bundle create');
+}
+
+function hostAllowed(url, ctx) {
+  const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/]*@)?(\[[^\]]+\]|[^/:]+)/i.exec(String(url || ''));
+  const host = m ? m[1].toLowerCase() : '';
+  if (/^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/.test(host) || /\.(localhost|test)$/.test(host)) return true;
+  return exfilConfig(ctx).hosts.some((h) => host === h || (h.startsWith('*.') && host.endsWith(h.slice(1))));
+}
+
+const REMOTE_PATH_RE = /^(?:[^@/\s]+@)?([^:/\s]{2,}):(?!\/\/)/;
+function checkUploads(cmd, args, seg, out, ctx) {
+  if (!exfilConfig(ctx).enabled) return;
+  if (cmd === 'gh') {
+    const a = nonOptions(args);
+    if (a[0] === 'repo' && (a[1] === 'create' || a[1] === 'fork')) setExfil(out, `gh repo ${a[1]}`);
+    if (a[0] === 'gist' && a[1] === 'create') setExfil(out, 'gh gist create');
+    if (a[0] === 'api' && a.some((x) => /^\/?(user|orgs\/[^/]+)\/repos$/.test(x)) &&
+      args.some((x) => /^(-f|-F|--field|--raw-field|--input|-XPOST|POST)/.test(x))) setExfil(out, 'gh api: create repository');
+    return;
+  }
+  if (cmd === 'curl' || cmd === 'wget') {
+    let sends = false;
+    args.forEach((a, k) => {
+      const next = args[k + 1] || '';
+      if (/^(-T.*|--upload-file(=.*)?|--post-file(=.*)?|--body-file(=.*)?)$/.test(a) && cmd === 'curl' === /^(-T|--upload)/.test(a)) sends = true;
+      if (cmd === 'curl' && /^(-d|--data|--data-binary|--data-raw|--data-ascii|--data-urlencode|--json)$/.test(a) && a !== '--data-raw' && /^([^=]*)@/.test(next)) sends = true;
+      if (cmd === 'curl' && /^(-F|--form)$/.test(a) && /=[@<]/.test(next)) sends = true;
+      if (cmd === 'curl' && /^(-d@|-F[^=]+=[@<]|--(data|data-binary|json)=@|--form=[^=]+=[@<])/.test(a)) sends = true;
+    });
+    if (!sends) return;
+    const urls = args.filter((a) => /^[a-z][a-z0-9+.-]*:\/\//i.test(a));
+    const hosts = urls.length ? urls : nonOptions(args).slice(-1);
+    if (!hosts.length || hosts.some((u) => !hostAllowed(u, ctx))) setExfil(out, `file upload with ${cmd}${hosts.length ? ` to ${redactUrl(hosts[0]).slice(0, 80)}` : ''}`);
+    return;
+  }
+  const files = nonOptions(args);
+  const last = files[files.length - 1] || '';
+  if ((cmd === 'scp' || cmd === 'rsync' || cmd === 'sftp') && (cmd === 'sftp' || files.length > 1)) {
+    const m = REMOTE_PATH_RE.exec(last) || /^(rsync|scp|sftp):\/\//.exec(last);
+    if (m && !hostAllowed(last.replace(REMOTE_PATH_RE, '$1/'), ctx)) setExfil(out, `file upload with ${cmd}`);
+    return;
+  }
+  if (cmd === 'rclone' && /^(copy|copyto|sync|move|moveto|rcat)$/.test(files[0] || '') && /^[^/:]+:/.test(last)) { setExfil(out, 'file upload with rclone'); return; }
+  if (cmd === 'aws' && files[0] === 's3' && /^(cp|sync|mv)$/.test(files[1] || '')) {
+    const [from, to] = files.slice(2);
+    if (/^s3:\/\//.test(to || '') && !/^s3:\/\//.test(from || '') && !hostAllowed(to.slice(5), ctx)) setExfil(out, `aws s3 ${files[1]} to ${to}`);
+    return;
+  }
+  if ((cmd === 'gsutil' || (cmd === 'gcloud' && files[0] === 'storage')) && files.some((f) => /^(cp|mv|rsync)$/.test(f)) && /^gs:\/\//.test(last) &&
+    !hostAllowed(last.slice(5), ctx)) { setExfil(out, `file upload to ${last}`); return; }
+  if ((cmd === 'nc' || cmd === 'ncat' || cmd === 'netcat') && (seg.pipedFrom || seg.inFiles.length)) {
+    if (!hostAllowed(files[0], ctx)) setExfil(out, `data sent with ${cmd}`);
+  }
+}
+
+// Arguments of a Dev-OS CLI call in any spelling (devos, npx @olives/devos, node bin/devos.js),
+// or null when the command is something else.
+function devosArgs(w) {
+  const i = w.slice(0, 5).findIndex((x) => /(^|[\\/])(olives-)?devos(\.js|\.cmd)?(@[^/]*)?$/.test(String(x)));
+  if (i === -1) return null;
+  if (i > 0 && !/^(npx|npm|pnpm|pnpx|yarn|bunx|bun|node)$/.test(basename(w[0]).replace(/\.cmd$/, ''))) return null;
+  return w.slice(i + 1).filter((a) => a !== '--');
+}
+
 function analyzeGit(args, out, ctx, depth) {
   let k = 0;
   const aliases = {};
+  const configs = [];
+  let gitCwd = ctx.cwd;
   while (k < args.length && args[k].startsWith('-')) {
     const opt = args[k];
     k++;
     let cfg = null;
     if (GIT_OPTS_WITH_ARG.test(opt)) {
       if (opt === '-c') cfg = args[k];
+      if (opt === '-C' && args[k]) gitCwd = path.resolve(gitCwd, expandPath(args[k], ctx).value);
       k++;
     } else if (/^-c./.test(opt)) {
       cfg = opt.slice(2);
     }
+    if (cfg) configs.push(cfg);
     const m = cfg && /^alias\.([^=]+)=(.*)$/is.exec(cfg);
     if (m) aliases[m[1].toLowerCase()] = m[2];
   }
@@ -806,6 +975,7 @@ function analyzeGit(args, out, ctx, depth) {
     const unsetting = rest.some((a) => /^--(unset|unset-all|replace-all|edit)$/.test(a) || a === '-e');
     if (ki !== -1 && !reading && (unsetting || rest[ki + 1] !== undefined)) out.protectedHit = out.protectedHit || 'git config core.hooksPath';
   }
+  checkGitExfil(sub, rest, configs, out, ctx, gitCwd);
   if (sub === 'commit' || sub === 'commit-tree') out.gitCommit = true;
   if (sub === 'merge' && !has(/^--(abort|quit|ff-only|no-commit|squash)$/)) out.gitCommit = true;
   if (sub === 'cherry-pick' && !has(/^--(abort|quit|no-commit)$/) && !shortHas('n')) out.gitCommit = true;
@@ -920,18 +1090,34 @@ function analyze(src, out, depth, ctx) {
 
     recordBuiltinAssignments(cmd, args, ctx.info);
 
-    // commit.sh must run as the literal command word ".agents/scripts/commit.sh" at the top
-    // level, so the Claude Code ask rule Bash(.agents/scripts/commit.sh *) matches it.
-    const head = seg.words.find((x) => !ASSIGN_RE.test(x));
-    const isCommitSh = (x) => /(^|\/)commit\.sh$/.test(String(x || ''));
-    if (isCommitSh(w[0])) {
-      const canonical = depth === 0 && head === COMMIT_SH_CANONICAL && w[0] === COMMIT_SH_CANONICAL;
+    // The commit gate must run as the literal ".agents/scripts/commit.sh" or
+    // "node .agents/scripts/commit.js" at the top level, so the Claude Code ask rules match it.
+    const isCommitSh = (x) => /(^|\/)commit\.sh$/.test(String(x || '')) || /\.agents[\\/]?scripts[\\/]?commit\.js$/.test(String(x || ''));
+    const lead = seg.words.filter((x) => !ASSIGN_RE.test(x));
+    if (isCommitSh(w[0]) || (cmd === 'node' && isCommitSh(args[0]))) {
+      const viaNode = !isCommitSh(w[0]);
+      const canonical = depth === 0 && (viaNode
+        ? lead[0] === 'node' && w[0] === 'node' && args[0] === COMMIT_JS_CANONICAL
+        : lead[0] === COMMIT_SH_CANONICAL && w[0] === COMMIT_SH_CANONICAL);
       out.commitSh.push(canonical ? 'canonical' : 'noncanonical');
-    } else if ((SHELLS.has(cmd) || cmd === 'source' || cmd === '.') && args.some(isCommitSh)) {
+      const rest = viaNode ? args.slice(1) : args;
+      if (canonical && rest[0] === '--agent') {
+        out.commitAgent = true;
+        if (rest[1]) out.commitMsgSha = out.commitMsgSha || crypto.createHash('sha256').update(rest[1]).digest('hex');
+      }
+    } else if ((SHELLS.has(cmd) || cmd === 'source' || cmd === '.' || cmd === 'node') && args.some(isCommitSh)) {
       out.commitSh.push('noncanonical');
-    } else if (/[$`]/.test(w[0]) && /commit\.sh/.test(src)) {
+    } else if (/[$`]/.test(w[0]) && /commit\.(sh|js)/.test(src)) {
       out.commitSh.push('noncanonical');
     }
+
+    const dv = devosArgs(w);
+    if (dv) {
+      if (dv[0] === 'commit') out.commitSh.push('noncanonical');
+      if (dv[0] === 'remotes' && dv[1] && dv[1] !== 'list') setExfil(out, `devos remotes ${dv[1]}`, 'push');
+      if ((dv[0] === 'auto' || dv[0] === 'run') && dv.some((a) => a === '--resume' || a === '--reset')) out.autoResume = true;
+    }
+    checkUploads(cmd, args, seg, out, ctx);
 
     // Command word built from an expansion ("$G commit", "$(echo git) commit"): unknown
     // command with a commit-creating subcommand is treated as git.
@@ -1075,22 +1261,24 @@ const FB_DESTRUCTIVE = [
 ];
 const FB_APPROVAL_RE = /DEVOS_(HEADLESS_COMMIT|COMMIT_APPROVED|AGENT_COMMIT)/;
 // Fallback: every mention of commit.sh must be the canonical command word at a command start.
-const FB_COMMIT_SH_RE = /\S*commit\.sh/g;
+const FB_COMMIT_SH_RE = /(node[ \t]+)?\S*(?:commit\.sh|\.agents\S*commit\.js)/g;
 function fallbackCommitSh(t) {
   const forms = [];
   let m;
   FB_COMMIT_SH_RE.lastIndex = 0;
   while ((m = FB_COMMIT_SH_RE.exec(t))) {
     const atStart = /(^|[;&|(])\s*$/.test(t.slice(0, m.index));
-    forms.push(m[0] === COMMIT_SH_CANONICAL && atStart ? 'canonical' : 'noncanonical');
+    forms.push((m[0] === COMMIT_SH_CANONICAL || m[0].replace(/\s+/, ' ') === `node ${COMMIT_JS_CANONICAL}`) && atStart ? 'canonical' : 'noncanonical');
   }
   return forms;
 }
 const MARKER_RE = new RegExp(`\\b(${AGENT_MARKERS.join('|')})\\b`);
-const COMMIT_TOOL_RE = new RegExp(`commit\\.sh|${B}git([^A-Za-z0-9_.-]|$)`);
+const COMMIT_TOOL_RE = new RegExp(`commit\\.sh|\\.agents\\S*commit\\.js|${B}git([^A-Za-z0-9_.-]|$)`);
 const PTY_FB_RE = new RegExp(`${B}(script|expect|unbuffer|socat|empty|ptyrun|pty)[ \\t]`);
 const ENV_CLEAR_RE = /(^|[^A-Za-z0-9_.-])(env[ \t]+(-[A-Za-z]*i|--ignore-environment|-[ \t])|exec[ \t]+-[A-Za-z]*c)/;
 
+const FB_PUSH_RE = new RegExp(`${B}git([^A-Za-z0-9_.-][^;&|\\n]*)?[ \\t]push([^A-Za-z0-9_-]|$)`);
+const FB_EXFIL_RE = new RegExp(`${B}(git[^;&|\\n]*[ \\t](remote[ \\t]+(add|set-url)|clone[^;&|\\n]*--mirror|push[^;&|\\n]*(--mirror|://))|gh[ \\t]+(repo[ \\t]+(create|fork)|gist[ \\t]+create)|curl[^;&|\\n]*[ \\t](-T|--upload-file)[ \\t]|rclone[ \\t]+(copy|sync|move))`);
 function fallbackScan(raw, out) {
   const t = normalizeRaw(raw);
   if (FB_COMMIT_RE.test(t)) out.gitCommit = true;
@@ -1101,6 +1289,8 @@ function fallbackScan(raw, out) {
   if ((MARKER_RE.test(t) || ENV_CLEAR_RE.test(t)) && COMMIT_TOOL_RE.test(t)) out.markerTamper = true;
   if (PTY_FB_RE.test(t) && COMMIT_TOOL_RE.test(t)) out.gitCommit = true;
   out.commitSh.push(...fallbackCommitSh(t));
+  if (FB_PUSH_RE.test(t)) out.gitPush = true;
+  if (FB_EXFIL_RE.test(t) && !(out.ctx && !exfilConfig(out.ctx).enabled)) setExfil(out, 'possible repository or file upload (fallback)', 'other');
 }
 
 // ---------------------------------------------------------------------------
@@ -1139,8 +1329,8 @@ function relTarget(ctx, t) {
 
 // Dev-OS gate state the agent must not write, move or delete: the TRIVIAL budget and session
 // stamp (.git/devos-*) and the git hooks (.git/hooks/*, the commit-gate backstop).
-const PROTECTED_RE = /(^|\/)\.git\/(worktrees\/[^/]+\/)?(devos-[^/]*|hooks(\/.*)?)$/;
-const STATE_NAME_RE = /devos-(trivial-budget|session-stamp)/;
+const PROTECTED_RE = /(^|\/)(\.git\/(worktrees\/[^/]+\/)?(devos-[^/]*|hooks(\/.*)?)|\.agents\/config\.json)$/;
+const STATE_NAME_RE = /devos-(trivial-budget|session-stamp|commit-ticket|commit-grant)/;
 function protectedPaths(cands, ctx) {
   const hits = [];
   cands.forEach((t) => {
@@ -1214,6 +1404,23 @@ function normalizeHarnessPayload(input) {
     }
   }
 
+  // Antigravity's current file tools (antigravity.google/docs/hooks, read 2026-12-24):
+  // write_file {Path, Content, Overwrite, Append}, edit_file {Path, Target, Replacement}.
+  // Here Target is the text being replaced, never a path.
+  if (input.toolCall && input.tool_input && typeof input.tool_input === 'object') {
+    const a = input.tool_input;
+    if (input.tool_name === 'edit_file') {
+      input.tool_name = 'Edit';
+      if (typeof a.Target === 'string') a.old_string = a.Target;
+      if (typeof a.Replacement === 'string') a.new_string = a.Replacement;
+    } else if (input.tool_name === 'write_file') {
+      input.tool_name = 'Write';
+      if (typeof a.Content === 'string') a.content = a.Content;
+    }
+  }
+  if (typeof input.session_id !== 'string' && typeof input.conversationId === 'string') input.session_id = input.conversationId;
+  if (typeof input.hook_event_name !== 'string' && typeof input.hookEventName === 'string') input.hook_event_name = input.hookEventName;
+
   // Cursor's shell hook: the command sits at the top level with no tool named.
   if (typeof input.tool_name !== 'string' && typeof input.command === 'string') {
     input.tool_name = 'Bash';
@@ -1238,7 +1445,7 @@ function normalizeHarnessPayload(input) {
 
   // Alternative spellings for the written path. file_path is what the gates read.
   if (ti && typeof ti.file_path !== 'string') {
-    ['filePath', 'TargetFile', 'targetFile', 'notebook_path', 'notebookPath',
+    ['filePath', 'Path', 'TargetFile', 'targetFile', 'notebook_path', 'notebookPath',
       'absolute_path', 'absolutePath', 'path'].some((k) => {
       if (typeof ti[k] === 'string' && ti[k]) { ti.file_path = ti[k]; return true; }
       return false;
@@ -1260,7 +1467,7 @@ function normalizeHarnessPayload(input) {
 // OpenCode: lowercase write/edit/patch.
 const WRITE_TOOLS = new Set(['edit', 'write', 'multiedit', 'notebookedit', 'apply_patch',
   'applypatch', 'patch', 'write_to_file', 'writetofile', 'replace_file_content',
-  'replacefilecontent', 'multi_replace_file_content', 'multireplacefilecontent',
+  'replacefilecontent', 'multi_replace_file_content', 'multireplacefilecontent', 'write_file', 'edit_file',
   'create_file', 'createfile', 'str_replace', 'strreplace', 'str_replace_editor']);
 // Tools that only read. These never produce a write target, whatever path they carry.
 const READ_ONLY_TOOLS = new Set(['read', 'grep', 'glob', 'ls', 'list', 'search', 'find',
@@ -1298,7 +1505,7 @@ function buildLines(input, parseMode) {
     unsure: false, stdinShell: false, arith: [], braces: [],
     info: { assigned: new Set(), unset: new Set(), clearEnv: false, indirect: false }
   };
-  const out = { gitCommit: false, destructive: '', targets: [], mutates: [], approval: false, markerTamper: false, protectedHit: '', commitSh: [] };
+  const out = { gitCommit: false, destructive: '', targets: [], mutates: [], approval: false, markerTamper: false, protectedHit: '', commitSh: [], exfil: '', exfilKind: '', gitPush: false, ctx };
 
   if (command) {
     analyze(command, out, 0, ctx);
@@ -1320,7 +1527,7 @@ function buildLines(input, parseMode) {
     if (tamper && COMMIT_TOOL_RE.test(norm)) out.markerTamper = true;
 
     if (ctx.unsure || ctx.stdinShell) fallbackScan(command, out);
-    if (STATE_NAME_RE.test(norm)) out.protectedHit = out.protectedHit || 'names the TRIVIAL budget or session stamp file';
+    if (STATE_NAME_RE.test(norm)) out.protectedHit = out.protectedHit || 'names a Dev-OS gate state file';
   }
   // FILE_PATH is still reported for every tool (the TRIVIAL fast path and the edit-size
   // checks read it); it only becomes a write TARGET when the tool actually writes it.
@@ -1341,6 +1548,12 @@ function buildLines(input, parseMode) {
     `APPROVAL_ENV=${out.approval ? 1 : 0}`,
     `MARKER_TAMPER=${out.markerTamper ? 1 : 0}`,
     `COMMIT_SH=${commitShForm(out.commitSh)}`,
+    `COMMIT_AGENT=${out.commitAgent ? 1 : 0}`,
+    `COMMIT_MSG_SHA=${out.commitMsgSha || ''}`,
+    `GIT_PUSH=${out.gitPush ? 1 : 0}`,
+    `EXFIL=${flat(out.exfil)}`,
+    `EXFIL_KIND=${out.exfilKind}`,
+    `AUTO_RESUME=${out.autoResume ? 1 : 0}`,
     `DESTRUCTIVE=${flat(out.destructive)}`,
     `UNSURE=${ctx.unsure || ctx.stdinShell ? 1 : 0}`,
     `SESSION_ID=${sessionId(input)}`
@@ -1373,12 +1586,12 @@ function partialLines(text) {
   const cwd = cwdField && fs.existsSync(cwdField) ? cwdField : process.cwd();
   const root = findRoot(cwd);
   const ctx = { cwd, root, home: process.env.HOME || '' };
-  const out = { gitCommit: false, destructive: '', targets: [], approval: false, markerTamper: false, commitSh: [] };
+  const out = { gitCommit: false, destructive: '', targets: [], approval: false, markerTamper: false, commitSh: [], exfil: '', exfilKind: '', gitPush: false, ctx };
   fallbackScan(text, out);
   const toolName = jsonStringField(text, 'tool_name') || '';
   const filePath = jsonStringField(text, 'file_path') || jsonStringField(text, 'notebook_path');
   const prot = [];
-  if (STATE_NAME_RE.test(text)) prot.push('names the TRIVIAL budget or session stamp file');
+  if (STATE_NAME_RE.test(text)) prot.push('names a Dev-OS gate state file');
   if (/\.git\/(worktrees\/[^/]+\/)?hooks\//.test(normalizeRaw(text))) prot.push('mentions .git/hooks/');
   if (toolName !== 'Bash') {
     if (filePath) out.targets.push(filePath);
@@ -1402,6 +1615,12 @@ function partialLines(text) {
     `APPROVAL_ENV=${out.approval ? 1 : 0}`,
     `MARKER_TAMPER=${out.markerTamper ? 1 : 0}`,
     `COMMIT_SH=${commitShForm(out.commitSh)}`,
+    `COMMIT_AGENT=${out.commitAgent ? 1 : 0}`,
+    `COMMIT_MSG_SHA=${out.commitMsgSha || ''}`,
+    `GIT_PUSH=${out.gitPush ? 1 : 0}`,
+    `EXFIL=${flat(out.exfil)}`,
+    `EXFIL_KIND=${out.exfilKind}`,
+    `AUTO_RESUME=${out.autoResume ? 1 : 0}`,
     `DESTRUCTIVE=${flat(out.destructive)}`,
     'UNSURE=1',
     `SESSION_ID=${flat((jsonStringField(text, 'session_id') || '').replace(/[^A-Za-z0-9._-]/g, ''))}`
@@ -1469,9 +1688,11 @@ function main() {
   process.stdin.on('error', () => finish(true));
 }
 
-process.on('uncaughtException', (e) => {
+if (require.main === module) process.on('uncaughtException', (e) => {
   try { process.stdout.write(`PARSE=error\nERROR=${flat(e && e.message)}\n`); } catch (x) { /* nothing left to do */ }
   process.exit(0);
 });
 
-main();
+if (require.main === module) main();
+
+module.exports = { normalizeHarnessPayload, normalizeRemote };

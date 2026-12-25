@@ -72,8 +72,12 @@ Dev-OS maintains its own context to prevent token overload and "forgetting".
 
 ## 7. Commit Workflow (commit.sh)
 
-Agents cannot commit at all. An agent stages its changes with `git add`, presents a summary, and asks you to commit. You run `.agents/scripts/commit.sh` from your own terminal. The script:
-1. Refuses if it is running inside an AI agent shell (`CLAUDECODE`, `GEMINI_CLI`, `CODEX_*`, `CURSOR_AGENT`, `AI_AGENT`, and related markers).
+An agent stages its changes with `git add`, presents a summary, and waits. Say "commit it", and:
+- in Claude Code and Antigravity, you see a prompt with the exact commit and approve or reject it;
+- in Codex, Cursor, Gemini CLI and OpenCode, the agent saves the message, and you run `devos commit` in your own terminal.
+
+You can also run `devos commit` without any agent. It works in PowerShell and cmd.exe too. The script behind it:
+1. Refuses to answer its own questions from an agent shell.
 2. Refuses if nothing is staged.
 3. Prompts on the terminal for the approval token (`approve`), the commit type, and the message.
 4. Runs `git commit` with `DEVOS_COMMIT_APPROVED=true` for that one command, so the pre-commit hook lets it through and runs the secret, environment, database, UI, and documentation scans.

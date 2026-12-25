@@ -200,7 +200,8 @@ devos_emit_context() {
         cursor)
             printf '{"additional_context":"%s"}\n' "$_devos_ctx" ;;
         antigravity)
-            printf '{"injectSteps":[{"systemMessage":"%s"}]}\n' "$_devos_ctx" ;;
+            # Each step nests the text: {"systemMessage":{"systemMessage":"..."}} (docs read 2026-12-24).
+            printf '{"injectSteps":[{"systemMessage":{"systemMessage":"%s"}}]}\n' "$_devos_ctx" ;;
         *)
             if [ -n "$2" ]; then
                 printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$2" "$_devos_ctx"
@@ -245,6 +246,17 @@ devos_block() {
         *)
             printf '%s\n' "$1" >&2
             exit 2 ;;
+    esac
+}
+
+# devos_ask <reason>: hand the decision to the human. Only Claude Code and Antigravity have an
+# answer shape for this; callers check human_prompt (pre-tool-use.sh) first.
+devos_ask() {
+    DEVOS_DECIDED=1
+    _devos_r=$(printf '%s' "$1" | devos_json_escape)
+    case "$(devos_hook_format)" in
+        antigravity) printf '{"decision":"force_ask","reason":"%s"}\n' "$_devos_r" ;;
+        *) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"%s"}}\n' "$_devos_r" ;;
     esac
 }
 

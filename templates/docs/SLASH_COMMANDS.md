@@ -46,7 +46,7 @@ Use $ARGUMENTS to reference user input after the command.
 - **Usage**: `/review src/components/Button.tsx`
 
 ### `/commit`
-- **Description**: Stage changes and propose a Conventional Commit message. The agent cannot commit; you run `.agents/scripts/commit.sh` from your own terminal to finish.
+- **Description**: Stage changes and propose a Conventional Commit message. You approve the commit in the prompt (Claude Code, Antigravity) or with `devos commit` in your terminal (other tools).
 - **Target Agent**: Developer
 - **Triage Level**: TRIVIAL
 - **Workflow**: direct

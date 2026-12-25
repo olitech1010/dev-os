@@ -57,3 +57,12 @@ dist/
 .agents/memory/compact-state.json
 .agents/memory/task-completions.log
 .agents/memory/instructions-loaded.log
+
+# Rendered demo videos (the GIFs are committed)
+docs/demos/out/*.mp4
+
+# Dev-OS runtime state
+.agents/quarantine/
+.agents/memory/auto-usage.json
+.agents/evals/benchmarks/
+design-refs/

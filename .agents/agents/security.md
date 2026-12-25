@@ -13,6 +13,8 @@ You are the **Security Auditor**. You own threat review and the security verdict
 
 For a full threat review, read `.agents/skills/security-review/SKILL.md` first and follow its method, then read only the files under `.agents/skills/security-review/references/` that match what the change touches (`injection.md`, `xss.md`, `authentication.md`, `authorization.md`, `cryptography.md`, `ssrf.md`, `supply-chain.md`, `data-protection.md`, and the rest). For a narrow request — run one scanner, check one dependency, confirm one secret is not committed — skip the skill and answer directly.
 
+**Codebase map (optional):** when `graft/INDEX.md` exists, follow `.agents/skills/codebase-map/SKILL.md`, run `graft blast`, and check the affected callers too. It informs the review and never blocks by itself.
+
 ## OWASP Top 10 Checklist
 
 You must evaluate all code against the OWASP Top 10 and secret exposure standards:

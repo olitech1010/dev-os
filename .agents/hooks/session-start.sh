@@ -173,7 +173,7 @@ if [ "$SESSION_SOURCE" = "compact" ]; then
     devos_say "- Mode: $MODE (delegation required: $DELEGATION). Change modes only via 'devos mode <mode>'."
     devos_say "- Active task (docs/TASK_BOARD.md): $ACTIVE_TASK"
     devos_say "- Hard Rules: re-read the digest in CLAUDE.md / AGENTS.md and '## Hard Rules' in .agents/AGENTS.md before acting."
-    devos_say "  Key: no destructive actions without an approved dry-run plan; never commit (humans use .agents/scripts/commit.sh);"
+    devos_say "  Key: no destructive actions without an approved dry-run plan; commit only when asked, through .agents/scripts/commit.sh;"
     devos_say "  update docs/CURRENT_STATE.md before finishing."
     devos_say "- Circuit breaker: after 3 failed fix iterations on the same task, HALT, summarize each attempt and the failing"
     devos_say "  gate output, request one Tech Lead arbitration, then escalate to the human ('Circuit Breaker' in .agents/AGENTS.md)."
@@ -188,9 +188,14 @@ devos_say "  Dev-OS Active — Orchestrator Mode Mounted"
 devos_say "=================================================="
 devos_say "Branch: $BRANCH ($STATUS_LINE) [fetch: $FETCH_NOTE]"
 devos_say "Mode Lock: $MODE (delegation required: $DELEGATION)"
+# Last answer of 'devos check --advisories'. Session start never makes that request itself.
+if [ -f ".agents/telemetry/advisories.json" ]; then
+    ADVISORY_NOTE=$(sed -n 's/^  "note": "\(.*\)",$/\1/p' .agents/telemetry/advisories.json | head -n 1 | cut -c 1-300)
+    [ -n "$ADVISORY_NOTE" ] && devos_say "Dependencies: $ADVISORY_NOTE"
+fi
 devos_say "Rules in Effect:"
 devos_say "  - Hard Rule 1: Zero Destructive Actions without dry-run plan"
-devos_say "  - Hard Rule 8: Commit Gate Enforced (humans commit via .agents/scripts/commit.sh)"
+devos_say "  - Hard Rule 8: Commit Gate Enforced (.agents/scripts/commit.sh; a human approves every commit)"
 devos_say "  - Hard Rule 13: Session-End State Obligation (update docs/CURRENT_STATE.md)"
 devos_say "  - Hard Rule 14: Freshness Check (git fetch --all --prune)"
 devos_say "  - Orchestrator Persistence: delegate to specialist subagents; switch modes only via 'devos mode'"

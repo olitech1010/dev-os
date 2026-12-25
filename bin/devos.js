@@ -12,6 +12,7 @@ const readline = require('readline');
 const { spawnSync } = require('child_process');
 
 // Package metadata
+const { findOnPath, runTool, runBash } = require('./lib/platform.js');
 const TEMPLATE_DIR = path.resolve(__dirname, '..');
 const TEMPLATES_DIR = path.join(TEMPLATE_DIR, 'templates');
 const TARGET_DIR = process.cwd();
@@ -45,7 +46,7 @@ const DEVOS_RULES_DIGEST = [
   'This is a digest. `.agents/AGENTS.md` is canonical; numbers in brackets are its Hard Rule numbers.',
   '- [R1] Zero Destructive Actions: Never delete, drop, or truncate without an approved dry-run plan.',
   '- [R2] Zero Secrets Stored, Logged, or Hardcoded: Use `process.env.*`; ask the human for secrets at runtime.',
-  '- [R8] Mechanical Commit Gate: Raw `git commit` is BLOCKED. Commits go only through `.agents/scripts/commit.sh`. Agents may run it only as `.agents/scripts/commit.sh --agent "<message>"`, in Claude Code, with commitPolicy `agent`; the human approves each commit in the permission prompt.',
+  '- [R8] Mechanical Commit Gate: Raw `git commit` is BLOCKED. Commits go only through `.agents/scripts/commit.sh`. Agents run exactly `.agents/scripts/commit.sh --agent "<message>"` (on Windows: `node .agents/scripts/commit.js --agent "<message>"`) when the human asks for a commit. In Claude Code and Antigravity with commitPolicy `agent` the human approves it in the prompt; anywhere else it saves the message as a proposal and the human commits it with `devos commit`.',
   '- [R6] Staged Review: Agents write code but NEVER commit on their own initiative. Present summaries for human review; the human commits, or asks the agent to commit and approves the prompt.',
   '- [R10] Circuit Breaker: After 3 failed fix iterations (one Developer fix attempt plus the failing gate run each), halt; the Tech Lead gets exactly one arbitration attempt; then halt and escalate to the human. See "Circuit Breaker (canonical)" in AGENTS.md.',
   '- [R11] Verify Before Implementing: Confirm actual library APIs and patterns before authoring code.',
@@ -108,7 +109,13 @@ const BOOL_FLAGS = {
   '-y': ['yes', true], '--yes': ['yes', true],
   '-f': ['force', true], '--force': ['force', true],
   '--install-gitleaks': ['installGitleaks', true],
-  '--print-path': ['printPath', true]
+  '--print-path': ['printPath', true],
+  '--advisories': ['advisories', true],
+  '--strict': ['strict', true],
+  '--trust': ['trust', true],
+  '--full': ['full', true],
+  '--exec': ['exec', true],
+  '--with-graft': ['withGraft', true]
 };
 
 const VALUE_FLAGS = {
@@ -129,7 +136,13 @@ const VALUE_FLAGS = {
   '--branch': ['branch', String],
   '-o': ['output', String], '--output': ['output', String],
   '--out': ['out', String],
-  '--commit-policy': ['commitPolicy', String]
+  '--commit-policy': ['commitPolicy', String],
+  '--since': ['since', String],
+  '--budget': ['budget', String],
+  '--grant': ['grant', String],
+  '--complete': ['complete', String],
+  '--model': ['model', String],
+  '--limit': ['limit', (v) => parseInt(v, 10)]
 };
 
 function parseArgs(args, options = {}) {
@@ -158,6 +171,8 @@ function parseArgs(args, options = {}) {
     pick: null,
     top: null,
     category: null,
+    advisories: false, strict: false, trust: false, full: false, exec: false, withGraft: false,
+    since: null, budget: null, grant: null, complete: null, model: null, limit: null,
     // SDLC pipeline runner flags
     status: false,
     dryRun: false,
@@ -265,11 +280,13 @@ function printHelp() {
   console.log(`  ${colors.green}update${colors.reset}, ${colors.green}upgrade${colors.reset}    Safely refresh .agents/, skills, commands, harnesses, and hooks`);
   console.log(`  ${colors.green}run${colors.reset}, ${colors.green}auto${colors.reset}         Launch autonomous hands-off SDLC mode (devos run "<product idea>")`);
   console.log(`  ${colors.green}telemetry${colors.reset}            Manage anonymous failure telemetry (status, report, enable, disable)`);
-  console.log(`  ${colors.green}commit-policy${colors.reset}        Who may commit: status | agent (Claude Code default: the agent commits, you approve each one) | human`);
+  console.log(`  ${colors.green}commit-policy${colors.reset}        Who may commit: status | agent (default with Claude Code and Antigravity: the agent commits, you approve each one) | human`);
+  console.log(`  ${colors.green}commit${colors.reset}               Commit the staged changes yourself, in any shell (shows the message an agent proposed)`);
+  console.log(`  ${colors.green}remotes${colors.reset}              Which git remotes agents may push to: list | allow <url> | remove <url>`);
   console.log(`  ${colors.green}mode${colors.reset}                 Inspect or switch the locked session mode (status, <mode>, lock, unlock)`);
   console.log(`  ${colors.green}scaffold${colors.reset}            Regenerate missing state scaffolds from templates (CURRENT_STATE, TASK_BOARD, LESSONS, context.json)`);
   console.log(`  ${colors.green}doctor${colors.reset}, ${colors.green}check${colors.reset}      Diagnose setup, hooks, memory vault, task board, and health`);
-  console.log(`  ${colors.green}pack${colors.reset}, ${colors.green}packs${colors.reset}        Manage capability packs: skills, agents, commands (pack list, pack add <name>)`);
+  console.log(`  ${colors.green}pack${colors.reset}, ${colors.green}packs${colors.reset}        Manage capability packs: skills, agents, commands (pack list, pack add <name>, pack remove graft)`);
   console.log(`  ${colors.green}skill${colors.reset}, ${colors.green}skills${colors.reset}       Manage agent skills from skills.sh (skill list, add, update, sync, check, audit, find)`);
   console.log(`  ${colors.green}memory${colors.reset}             Shared memory vault operations (memory list, memory handoff, memory doctor)`);
   console.log(`  ${colors.green}eval${colors.reset}, ${colors.green}benchmark${colors.reset}       Run capability benchmarks, pass@k evals, and agent scorecards`);
@@ -278,6 +295,15 @@ function printHelp() {
   console.log(`  ${colors.green}spec${colors.reset} check <slug>        Verify every requirement is covered, every task cites real ids and has a verify: line (exit 1 on gaps)`);
   console.log(`  ${colors.green}guide${colors.reset}                    Build the interactive walkthrough page from docs/TESTING_GUIDE.md into the app's public directory`);
   console.log(`  ${colors.green}hooks${colors.reset}                    Lifecycle gates: hooks status | on | off (reports the POSIX shell they need)`);
+  console.log(`  ${colors.green}check --advisories${colors.reset}       Compare lockfiles with the GitHub Advisory Database (--strict: exit 1 on findings)`);
+  console.log(`  ${colors.green}skill audit --trust${colors.reset}      Check skills and MCP servers against the reviewed .agents/skills.lock`);
+  console.log(`  ${colors.green}skill trust|disable${colors.reset}      Release a reviewed skill from quarantine, or move one back`);
+  console.log(`  ${colors.green}telemetry actions${colors.reset}        Show the local log of what agents did`);
+  console.log(`  ${colors.green}auto --exec${colors.reset}              Run the stages headless. --budget tokens=2m|time=45m, --resume, --grant "Bash(npm test *)", --complete <stage>`);
+  console.log(`  ${colors.green}cascade${colors.reset}                  Cheap model first, stronger one when a judge is not satisfied: status | init | run "<task>"`);
+  console.log(`  ${colors.green}benchmark --harness${colors.reset}      Same tasks in several agent CLIs: --harness claude,codex [--model] [--limit]`);
+  console.log(`  ${colors.green}secure --full${colors.reset}            Security review of the whole repository with verified findings [--dry-run] [--budget] [--strict]`);
+  console.log(`  ${colors.green}record${colors.reset}                   Render a terminal demo from a .tape file (needs vhs)`);
   console.log(`  ${colors.green}build-plugin${colors.reset}             Build the Dev-OS Claude Code plugin (default --out dist/claude-plugin/)`);
   console.log(`  ${colors.green}list${colors.reset}, ${colors.green}agents${colors.reset}       Display active agent personas and installed specialist skills`);
   console.log(`  ${colors.green}status${colors.reset}             Show active project configuration, detected stack, and health summary`);
@@ -288,12 +314,13 @@ function printHelp() {
   console.log(`  ${colors.cyan}-s, --stack <name>${colors.reset}    Target stack (${STACKS.join(', ')})`);
   console.log(`  ${colors.cyan}-p, --platform <name>${colors.reset} Target AI platform (${PLATFORMS.join(', ')})`);
   console.log(`  ${colors.cyan}-m, --mode <name>${colors.reset}     SDLC execution mode (interactive, guided, auto, audit)`);
-  console.log(`  ${colors.cyan}--commit-policy <p>${colors.reset}  init/update: agent (default with Claude Code; you approve each commit) or human`);
+  console.log(`  ${colors.cyan}--commit-policy <p>${colors.reset}  init/update: agent (you approve each commit in the prompt) or human`);
   console.log(`  ${colors.cyan}--telemetry / --no-telemetry${colors.reset} Enable or disable anonymous failure telemetry (default: on)`);
   console.log(`  ${colors.cyan}--harness <list>${colors.reset}      Target AI harnesses: ${HARNESSES.join(', ')}`);
   console.log(`  ${colors.cyan}--all-harnesses${colors.reset}       Generate configurations for all supported AI harnesses`);
   console.log(`  ${colors.cyan}--all-skills${colors.reset}          Install all skills instead of lean stack pack`);
   console.log(`  ${colors.cyan}--skills${colors.reset}              Update or sync installed skills from upstream registry`);
+  console.log(`  ${colors.cyan}--with-graft${colors.reset}          init: add the optional Graft codebase map (about 225 MB, never on by default)`);
   console.log(`  ${colors.cyan}--no-hooks${colors.reset}            Skip wiring runtime lifecycle hooks (.claude/settings.json) and the pre-commit gate`);
   console.log(`  ${colors.cyan}--install-gitleaks${colors.reset}    Install/upgrade Gitleaks via .agents/scripts/install-hooks.sh (default: detect only)`);
   console.log(`  ${colors.cyan}-y, --yes${colors.reset}            Confirm overwrites non-interactively (design match). Never approves telemetry publishing.`);
@@ -1645,7 +1672,7 @@ function rootAgentsMdContent() {
     '- Agent personas: `.agents/agents/`. Skills: `.agents/skills/<name>/SKILL.md`.',
     '- Spec-driven features: `docs/specs/<slug>/` holds `requirements.md`, `design.md`, and `tasks.md`. Validate with `devos spec check <slug>`; list parallel waves with `devos spec waves <slug>`.',
     '- Plans: `docs/plans/`. Task Board: `docs/TASK_BOARD.md`. Memory Vault: `.agents/memory/` (ADRs in `decisions/`, handoffs in `handoffs/`).',
-    '- Coding standards: `CODING_STANDARDS.md`. Agents never commit; humans commit with `.agents/scripts/commit.sh`.'
+    '- Coding standards: `CODING_STANDARDS.md`. Commits need a human answer every time (R8).'
   ].join('\n');
 }
 
@@ -2018,7 +2045,7 @@ const CODEX_HOOK_EVENTS = [
   ['UserPromptSubmit', 'user-prompt-submit.sh', null, 30],
   // Codex matches shell as Bash and patch edits as apply_patch/Edit/Write.
   ['PreToolUse', 'pre-tool-use.sh', 'Bash|apply_patch|Edit|Write|NotebookEdit', 60],
-  ['PostToolUse', 'post-tool-use.sh', 'apply_patch|Edit|Write', 60],
+  ['PostToolUse', 'post-tool-use.sh', null, 60],
   ['Stop', 'stop.sh', null, 30],
   ['SubagentStart', 'subagent-start.sh', null, 30],
   ['SubagentStop', 'subagent-stop.sh', null, 30],
@@ -2117,6 +2144,8 @@ function openCodePluginSource() {
 // Hook names and signatures are taken from the installed @opencode-ai/plugin
 // typings, verified 2026-11-08. OpenCode has no shell-hook mechanism, so this
 // plugin runs the same .agents/hooks/ scripts every other harness runs.
+// A Windows machine has no bash to spawn by name, so the scripts run through
+// .agents/hooks/run.js, which finds the bash that ships with Git.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -2132,16 +2161,19 @@ function hookPath(root, script) {
 // Run a Dev-OS hook. Returns { status, stdout, stderr }, or null when the script
 // is not there (a partial install must not break the session).
 function runHook(root, script, payload) {
-  const p = hookPath(root, script);
-  if (!p) return null;
+  const launcher = hookPath(root, "run.js");
+  if (!launcher || !hookPath(root, script)) return null;
   try {
-    const res = spawnSync("bash", [p], {
+    const res = spawnSync("node", [launcher, script, FORMAT], {
       cwd: root,
       input: payload === undefined ? "" : JSON.stringify(payload),
       encoding: "utf8",
       timeout: TIMEOUT_MS,
-      env: { ...process.env, DEVOS_HOOK_FORMAT: FORMAT, CLAUDE_PROJECT_DIR: root }
+      windowsHide: true,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: root }
     });
+    // Node itself missing is a machine problem, not a refusal.
+    if (res.error && res.error.code === "ENOENT") return null;
     return { status: res.status, stdout: res.stdout || "", stderr: res.stderr || "" };
   } catch (e) {
     return null;
@@ -2187,6 +2219,22 @@ export const DevOsPlugin = async ({ directory, worktree }) => {
             ? "Dev-OS could not check this call within its timeout, so it was refused."
             : "Dev-OS blocked this call.");
         throw new Error(reason);
+      }
+    },
+
+    // Record the call in the local action log and hand scanner findings back to the model.
+    "tool.execute.after": async (input, output) => {
+      const meta = (output && output.metadata) || {};
+      const res = runHook(root, "post-tool-use.sh", {
+        hook_event_name: "PostToolUse",
+        tool_name: input && input.tool ? input.tool : "",
+        tool_input: (input && input.args) || {},
+        tool_response: { exit_code: typeof meta.exit === "number" ? meta.exit : undefined },
+        cwd: root,
+        session_id: input && input.sessionID ? input.sessionID : ""
+      });
+      if (res && res.status === 2 && res.stderr.trim() && output && typeof output.output === "string") {
+        output.output += "\\n\\n" + res.stderr.trim();
       }
     },
 
@@ -2478,7 +2526,10 @@ const DEVOS_CLAUDE_HOOKS = {
   UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node .agents/hooks/run.js user-prompt-submit.sh claude' }] }],
   PreToolUse: [{ matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: 'node .agents/hooks/run.js pre-tool-use.sh claude' }] }],
   // PostToolUse exit 2 shows stderr to Claude; the edit has already happened (hooks reference, exit code table)
-  PostToolUse: [{ matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: 'node .agents/hooks/run.js post-tool-use.sh claude' }] }],
+  // Every tool: run.js writes the local action log first, then scans file writes only.
+  PostToolUse: [{ hooks: [{ type: 'command', command: 'node .agents/hooks/run.js post-tool-use.sh claude' }] }],
+  // A failed Bash call reports here instead, and the action log needs its exit code
+  PostToolUseFailure: [{ hooks: [{ type: 'command', command: 'node .agents/hooks/run.js post-tool-use.sh claude' }] }],
   Stop: [{ hooks: [{ type: 'command', command: 'node .agents/hooks/run.js stop.sh claude' }] }],
   // No matcher: SubagentStop matches on agent type, and an omitted matcher fires for every subagent
   SubagentStop: [{ hooks: [{ type: 'command', command: 'node .agents/hooks/run.js subagent-stop.sh claude' }] }],
@@ -2503,7 +2554,8 @@ const DEVOS_CLAUDE_HOOKS = {
 // per-commit approval of .agents/scripts/commit.sh --agent; with "human" it is harmless.
 const DEVOS_COMMIT_ASK_RULE = 'Bash(.agents/scripts/commit.sh *)';
 // Pushing publishes commits, so it is asked too (human in the loop for outward actions).
-const DEVOS_PERMISSION_ASK = [DEVOS_COMMIT_ASK_RULE, 'Bash(git push *)'];
+const DEVOS_COMMIT_JS_ASK_RULE = 'Bash(node .agents/scripts/commit.js *)';
+const DEVOS_PERMISSION_ASK = [DEVOS_COMMIT_ASK_RULE, DEVOS_COMMIT_JS_ASK_RULE, 'Bash(git push *)'];
 const DEVOS_PERMISSION_DENY = [
   'Bash(git commit *)',
   'Bash(git push --force *)',
@@ -2550,7 +2602,8 @@ function mergeClaudeSettings(existing) {
   });
   Object.keys(DEVOS_CLAUDE_HOOKS).forEach((event) => {
     const ours = JSON.parse(JSON.stringify(DEVOS_CLAUDE_HOOKS[event]));
-    hooks[event] = Array.isArray(hooks[event]) ? hooks[event].concat(ours) : ours;
+    // Dev-OS first, so its gates stay in front of whatever another tool added
+    hooks[event] = Array.isArray(hooks[event]) ? ours.concat(hooks[event]) : ours;
   });
   settings.hooks = hooks;
 
@@ -2638,7 +2691,7 @@ function claudeHooksWired(targetDir) {
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
     const groups = settings && settings.hooks && Array.isArray(settings.hooks.PreToolUse) ? settings.hooks.PreToolUse : [];
     return groups.some((g) => g && Array.isArray(g.hooks) && g.hooks.some((h) => h && h.type === 'command' &&
-      typeof h.command === 'string' && h.command.includes('.agents/hooks/pre-tool-use.sh')));
+      isDevosHookCommand(h) && h.command.includes('pre-tool-use.sh')));
   } catch (e) {
     return false;
   }
@@ -2666,10 +2719,10 @@ function runSkillsCli(args, options = {}) {
     warnOfflineSkip(label);
     return { status: null, skipped: true };
   }
-  return spawnSync('npx', ['--yes', SKILLS_CLI, ...args], {
-    cwd: TARGET_DIR,
+  return runTool('npx', ['--yes', SKILLS_CLI, ...args], {
+    cwd: options.cwd || TARGET_DIR,
     stdio: options.stdio || 'inherit',
-    env: { ...process.env, CI: '1' }
+    env: { ...process.env, CI: '1', DISABLE_TELEMETRY: '1' }
   });
 }
 
@@ -2692,9 +2745,9 @@ function ensureGitleaks(targetDir, options = {}) {
   const localBin = path.join(targetDir, '.agents', 'bin', 'gitleaks');
   let glBin = null;
 
-  const whichRes = spawnSync('which', ['gitleaks'], { encoding: 'utf8' });
-  if (whichRes.status === 0 && whichRes.stdout.trim()) {
-    glBin = whichRes.stdout.trim();
+  const onPath = findOnPath('gitleaks');
+  if (onPath) {
+    glBin = onPath;
   } else if (fs.existsSync(localBin)) {
     glBin = localBin;
   }
@@ -2719,7 +2772,7 @@ function ensureGitleaks(targetDir, options = {}) {
     }
     return 'not found; install-hooks.sh will install it (--install-gitleaks)';
   }
-  const hasBrew = spawnSync('which', ['brew'], { encoding: 'utf8' }).status === 0;
+  const hasBrew = Boolean(findOnPath('brew'));
   const hint = hasBrew ? "run 'brew install gitleaks'" : 'see https://github.com/gitleaks/gitleaks#installing';
   return `[ WARN ] gitleaks not found; built-in scanner active. To install, ${hint} or re-run with --install-gitleaks`;
 }
@@ -2746,7 +2799,9 @@ const DEVOS_GITIGNORE_GROUPS = [
   { comment: 'Dev-OS temporary backups', entries: ['.agents/_backup/'] },
   { comment: 'Dev-OS runtime session state', entries: ['.agents/memory/session.json', '.agents/memory/sdlc-state.json',
     '.agents/memory/compact-state.json', '.agents/memory/task-completions.log', '.agents/memory/instructions-loaded.log'] },
-  { comment: 'Dev-OS local tool binaries (gitleaks installed by install-hooks.sh)', entries: ['.agents/bin/'] }
+  { comment: 'Dev-OS local tool binaries (gitleaks installed by install-hooks.sh)', entries: ['.agents/bin/'] },
+  { comment: 'Downloaded skills waiting for review (devos skill trust)', entries: ['.agents/quarantine/'] },
+  { comment: 'Dev-OS local logs (action log, telemetry buffer, advisory cache)', entries: ['.agents/telemetry/'] }
 ];
 
 // ---------------------------------------------------------------------------
@@ -2912,7 +2967,7 @@ function installSkillsAndPacks(srcAgents, destAgents, stack, allSkills, telemetr
   if (allSkills || !packsData) {
     // --all-skills means every skill, not the maintainer agents/commands:
     // packs that ship agents or commands still need an explicit `pack add`.
-    installedPacks = packsData ? Object.keys(packsData.packs).filter((k) => !packHasAssets(packsData.packs[k])) : ['all'];
+    installedPacks = packsData ? Object.keys(packsData.packs).filter((k) => !packHasAssets(packsData.packs[k]) && !packsData.packs[k].optIn) : ['all'];
     skillsToInstall = fs.existsSync(srcSkills) ? fs.readdirSync(srcSkills).filter((f) => fs.statSync(path.join(srcSkills, f)).isDirectory()) : [];
   } else {
     // Lean pack installation: core + packs flagged default + the stack pack.
@@ -3117,10 +3172,9 @@ async function runInit(flags) {
       step('Installing mechanical pre-commit hook (.git/hooks/pre-commit)', () => {
         const hookInstaller = path.join(destAgents, 'scripts', 'install-hooks.sh');
         if (fs.existsSync(hookInstaller)) {
-          const { spawnSync } = require('child_process');
-          const res = spawnSync('bash', [hookInstaller], { cwd: TARGET_DIR, encoding: 'utf8', env: installHooksEnv(flags) });
+          const res = runBash(hookInstaller, [], { cwd: TARGET_DIR, encoding: 'utf8', env: installHooksEnv(flags) });
           if (res.status === 0) return 'installed & verified';
-          return `warning (installer exited ${res.status})`;
+          return `[ WARN ] not installed: ${res.error ? res.error.message : `installer exited ${res.status}`}`;
         }
         return 'skipped (install-hooks.sh missing)';
       });
@@ -3590,12 +3644,19 @@ async function runUpdate(flags) {
     step('Updating mechanical pre-commit hook', () => {
       const hookInstaller = path.join(destAgents, 'scripts', 'install-hooks.sh');
       if (fs.existsSync(hookInstaller)) {
-        const res = spawnSync('bash', [hookInstaller], { cwd: TARGET_DIR, encoding: 'utf8', env: installHooksEnv(flags) });
+        const res = runBash(hookInstaller, [], { cwd: TARGET_DIR, encoding: 'utf8', env: installHooksEnv(flags) });
         if (res.status === 0) return 'updated';
-        return `warning (installer exited ${res.status})`;
+        return `[ WARN ] not installed: ${res.error ? res.error.message : `installer exited ${res.status}`}`;
       }
       return 'skipped';
     });
+  }
+
+  // Projects set up before 5.4.0 recorded "human" because no prompt existed outside Claude Code.
+  // That may also be a deliberate choice, so it is reported, not changed.
+  if (!insideSource && !flags.commitPolicy && readCommitPolicy(TARGET_DIR) === 'human' && antigravityHooksWired(TARGET_DIR)) {
+    console.log(`\n${colors.yellow}[ WARN ] Commit policy is "human", so agents in Antigravity cannot commit when you ask.${colors.reset}`);
+    console.log(`         To let them, with your approval on each commit: ${colors.cyan}devos commit-policy agent${colors.reset}`);
   }
 
   console.log(`\n${colors.green}${colors.bold}[ OK ] Dev-OS updated to v${PKG.version} successfully.${colors.reset}\n`);
@@ -3697,10 +3758,33 @@ function runPack(flags, positional) {
 
     const assetNote = assetFiles.length ? `, ${assetFiles.length} agent/command file(s)` : '';
     console.log(`${colors.green}[ OK ] Pack '${packName}' added successfully (${addedCount} skills installed${assetNote}${linkNote}).${colors.reset}`);
+    if (packName === 'graft' && TEMPLATE_DIR !== TARGET_DIR) require('./lib/graft.js').installGraft({ ...libContext(flags, positional), harnesses: harnessesForUpdate(flags, manifest) });
     return;
   }
 
-  console.error(`${colors.red}[ FAIL ] Unknown pack subcommand '${subCmd}'. Use 'devos pack list' or 'devos pack add <name>'.${colors.reset}`);
+  if (subCmd === 'remove') {
+    if (positional[1] !== 'graft') {
+      console.error(`${colors.red}[ FAIL ] Only 'graft' can be removed as a pack. For a single skill use: devos skill disable <name>${colors.reset}`);
+      process.exit(1);
+    }
+    if (!(manifest.installedPacks || []).includes('graft')) {
+      console.log('The graft pack is not installed here.');
+      return;
+    }
+    if (!require('./lib/graft.js').removeGraft(libContext(flags, positional))) {
+      if (flags.yes && !flags.dryRun) process.exitCode = 1;
+      return;
+    }
+    manifest.installedPacks = manifest.installedPacks.filter((p) => p !== 'graft');
+    fs.rmSync(path.join(TARGET_DIR, '.agents', 'skills', 'codebase-map'), { recursive: true, force: true });
+    if (manifest.skills) delete manifest.skills['codebase-map'];
+    syncClaudeSkills(TARGET_DIR, manifest);
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+    console.log(`${colors.green}[ OK ] Pack 'graft' removed.${colors.reset}`);
+    return;
+  }
+
+  console.error(`${colors.red}[ FAIL ] Unknown pack subcommand '${subCmd}'. Use 'devos pack list', 'devos pack add <name>' or 'devos pack remove graft'.${colors.reset}`);
   process.exit(1);
 }
 
@@ -3931,6 +4015,33 @@ function resolveSkillAlias(name) {
   return current;
 }
 
+// What bin/lib/trust.js needs from the CLI on top of libContext.
+function trustContext(flags) {
+  const templateSkills = path.join(TEMPLATE_DIR, '.agents', 'skills');
+  const isShipped = (name) => fs.existsSync(path.join(templateSkills, name, 'SKILL.md'));
+  return {
+    ...libContext(flags, []),
+    isShipped,
+    shippedUnchanged(name) {
+      if (!isShipped(name)) return false;
+      const hash = computeSkillHash(path.join(TARGET_DIR, '.agents', 'skills', name));
+      if (hash === computeSkillHash(path.join(templateSkills, name))) return true;
+      // An older Dev-OS copy: unchanged since the version that installed it.
+      const entry = (getSkillManifest(TARGET_DIR).skills || {})[name];
+      return Boolean(entry && entry.source === 'core' && entry.hash === hash);
+    },
+    fetchSkills: (pkg, cwd) => runSkillsCli(['add', pkg, '--yes', '--copy', '--agent', 'universal'], { cwd }),
+    registerSkill(name, source) {
+      if (!fs.existsSync(path.join(TARGET_DIR, '.agents', 'manifest.json'))) return;
+      const manifest = getSkillManifest(TARGET_DIR);
+      const now = new Date().toISOString();
+      manifest.skills[name] = { source, version: 'community', hash: computeSkillHash(path.join(TARGET_DIR, '.agents', 'skills', name)), customized: false, installedAt: now, updatedAt: now };
+      saveSkillManifest(manifest, TARGET_DIR);
+    },
+    mirrorSkills: () => refreshClaudeSkillLinks(flags)
+  };
+}
+
 function runSkill(flags, positional) {
   const subCmd = positional[0] || 'list';
   const { spawnSync } = require('child_process');
@@ -3939,6 +4050,8 @@ function runSkill(flags, positional) {
     runSkillList(flags);
     return;
   }
+
+  if (subCmd === 'audit' && flags.trust) return require('./lib/trust.js').runTrustAudit(trustContext(flags));
 
   if (subCmd === 'audit') {
     const destSkills = path.join(TARGET_DIR, '.agents', 'skills');
@@ -4231,48 +4344,16 @@ function runSkill(flags, positional) {
     }
     if (!pkg) {
       console.error(`${colors.red}[ FAIL ] Missing skill package or repository name.${colors.reset}`);
-      console.log(`\nUsage: ${colors.cyan}devos skill add <owner/repo>${colors.reset}`);
+      console.log(`\nUsage: ${colors.cyan}devos skill add <owner/repo | ./folder>${colors.reset}`);
       console.log(`Example: ${colors.cyan}devos skill add vercel-labs/agent-skills${colors.reset}`);
       console.log(`Browse skills: https://skills.sh\n`);
       process.exit(1);
     }
-    console.log(`${colors.bold}INSTALLING AGENT SKILL${colors.reset}`);
-    console.log(`${colors.gray}${RULE}${colors.reset}\n`);
-    if (isOffline()) {
-      warnOfflineSkip(`npx ${SKILLS_CLI} add ${pkg}`);
-      console.error(`${colors.red}[ FAIL ] Skill '${pkg}' was not installed (offline mode).${colors.reset}`);
-      process.exit(1);
-    }
-    console.log(`Fetching from skills.sh / GitHub (${colors.cyan}npx ${SKILLS_CLI} add ${pkg}${colors.reset})...\n`);
-    const res = runSkillsCli(['add', pkg, '--yes']);
-    if (res.status !== 0) {
-      console.error(`\n${colors.red}[ FAIL ] Failed to install skill '${pkg}'. Check package name or network connectivity.${colors.reset}`);
-      process.exit(res.status || 1);
-    }
-
-    const destSkills = path.join(TARGET_DIR, '.agents', 'skills');
-    const manifest = getSkillManifest(TARGET_DIR);
-    if (fs.existsSync(destSkills)) {
-      const dirs = fs.readdirSync(destSkills).filter((f) => f !== '_backup' && fs.statSync(path.join(destSkills, f)).isDirectory());
-      for (const d of dirs) {
-        if (!manifest.skills[d]) {
-          const h = computeSkillHash(path.join(destSkills, d));
-          manifest.skills[d] = {
-            source: `github:${pkg}`,
-            version: 'community',
-            hash: h,
-            customized: false,
-            installedAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          };
-        }
-      }
-      saveSkillManifest(manifest, TARGET_DIR);
-    }
-
-    console.log(`\n${colors.green}[ OK ] Skill '${pkg}' successfully installed and registered into .agents/manifest.json.${colors.reset}\n`);
-    return;
+    return require('./lib/trust.js').addSkills(trustContext(flags), pkg);
   }
+
+  if (subCmd === 'trust') return require('./lib/trust.js').trust(trustContext(flags), positional[1]);
+  if (subCmd === 'disable') return require('./lib/trust.js').disable(trustContext(flags), positional[1]);
 
   if (subCmd === 'update' || subCmd === 'upgrade') {
     console.log(`${colors.bold}UPDATING AGENT SKILLS${colors.reset}`);
@@ -4300,13 +4381,12 @@ function runSkill(flags, positional) {
     }
     saveSkillManifest(manifest, TARGET_DIR);
 
-    console.log(`\nChecking upstream repositories (${colors.cyan}npx ${SKILLS_CLI} update${colors.reset})...\n`);
-    try {
-      const upRes = runSkillsCli(['update', '-y']);
-      if (upRes.status === 0) {
-        console.log(`\n${colors.green}[ OK ] Upstream skills updated successfully.${colors.reset}`);
-      }
-    } catch (e) {}
+    // Other people's skills are never refreshed silently: new text needs a new review.
+    const outside = Object.entries(require('./lib/trust.js').readLock(TARGET_DIR).skills).filter(([, e]) => e.source && e.source !== 'local');
+    if (outside.length) {
+      console.log('\nSkills from other sources are not updated here. To get a new version and review it, run:');
+      outside.forEach(([n, e]) => console.log(`  ${colors.cyan}devos skill add ${e.source.replace(/^(github|local):/, '')}${colors.reset}  ${colors.gray}(${n})${colors.reset}`));
+    }
 
     console.log(`${colors.green}[ OK ] Dev-OS core skills synchronized: ${describeSkillSync(res)}.${colors.reset}\n`);
     return;
@@ -4322,7 +4402,7 @@ function runSkill(flags, positional) {
     return;
   }
 
-  console.error(`${colors.red}[ FAIL ] Unknown skill subcommand '${subCmd}'. Use 'list', 'audit', 'sync', 'check', 'update', 'add', or 'find'.${colors.reset}`);
+  console.error(`${colors.red}[ FAIL ] Unknown skill subcommand '${subCmd}'. Use 'list', 'audit', 'sync', 'check', 'update', 'add', 'trust', 'disable', or 'find'.${colors.reset}`);
   process.exit(1);
 }
 
@@ -4346,7 +4426,9 @@ function runAuto(flags, positional) {
   if (flags.list)    runnerArgs.push('--list');
   if (flags.json)    runnerArgs.push('--json');
   if (flags.quiet)   runnerArgs.push('--quiet');
+  if (flags.exec)    runnerArgs.push('--exec');
   if (flags.step)    runnerArgs.push('--step', flags.step);
+  ['budget', 'grant', 'complete', 'model', 'harness'].forEach((k) => { if (flags[k]) runnerArgs.push(`--${k}`, String(flags[k])); });
   if (positional.length) runnerArgs.push(...positional);
 
   const { spawnSync } = require('child_process');
@@ -4477,7 +4559,7 @@ function analyzeTelemetry(events) {
     recommendations.push('Detected framework-level errors. Consider reporting upstream via: devos telemetry issue');
   }
   if ((breakdown.byRule['MANDATORY_DESIGN_GATE'] || 0) > 0) {
-    recommendations.push('Design Gate active: author docs/DESIGN.md with UI tokens before modifying frontend UI files.');
+    recommendations.push('Design Gate active: author DESIGN.md at the project root with UI tokens before modifying frontend UI files.');
   }
   if ((breakdown.byRule['ENV_PARITY_GATE'] || 0) > 0) {
     recommendations.push('Environment Parity active: keep .env.example synchronized with referenced env variables.');
@@ -4515,7 +4597,7 @@ function confirmPrompt(question) {
 // in sync with AGENT_MARKERS in .agents/hooks/lib/hook-input.js (sources
 // listed there); DEVOS_AGENT_SHELL lets any other harness opt in explicitly.
 const AGENT_SHELL_MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'GEMINI_CLI', 'CODEX_SANDBOX',
-  'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'AI_AGENT', 'DEVOS_AGENT_SHELL'];
+  'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'ANTIGRAVITY_AGENT', 'OPENCODE_CLIENT', 'AI_AGENT', 'DEVOS_AGENT_SHELL'];
 
 function detectAgentShell(env = process.env) {
   return AGENT_SHELL_MARKERS.find((k) => {
@@ -4526,10 +4608,11 @@ function detectAgentShell(env = process.env) {
 
 // ---------------------------------------------------------------------------
 // Commit policy: who may run .agents/scripts/commit.sh
-//   agent  (default with Claude Code) the agent commits via commit.sh --agent, and the human
-//          approves each commit in the Claude Code permission prompt (ask rule
-//          DEVOS_COMMIT_ASK_RULE), which no agent can answer and which prompts in every mode
-//   human  (default without Claude Code) only a human, from their own terminal
+//   agent  (default with Claude Code or Antigravity) the agent commits via commit.sh --agent, and
+//          the human approves each commit in the prompt: the Claude Code ask rule
+//          DEVOS_COMMIT_ASK_RULE, or the Antigravity hook's force_ask. No agent can answer either
+//   human  (default elsewhere) only a human, from their own terminal
+// In a harness without such a prompt, commit.sh --agent saves a proposal under both policies.
 // The per-commit prompt is the approval, so the policy itself may be set from anywhere.
 // ---------------------------------------------------------------------------
 
@@ -4551,7 +4634,7 @@ function readCommitPolicy(targetDir) {
 function defaultCommitPolicy(targetDir) {
   const recorded = readManifestLenient(path.join(targetDir, '.agents')).commitPolicy;
   if (COMMIT_POLICIES.includes(recorded)) return recorded;
-  return commitAskRuleWired(targetDir) ? 'agent' : 'human';
+  return commitAskRuleWired(targetDir) || antigravityHooksWired(targetDir) ? 'agent' : 'human';
 }
 
 function writeCommitPolicy(targetDir, policy) {
@@ -4563,6 +4646,16 @@ function writeCommitPolicy(targetDir, policy) {
   manifest.commitPolicy = policy;
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   return policy;
+}
+
+// The Antigravity prompt comes from the PreToolUse hook, so it exists only while that is wired.
+function antigravityHooksWired(targetDir) {
+  try {
+    const bundle = JSON.parse(fs.readFileSync(path.join(targetDir, '.agents', 'hooks.json'), 'utf8')).devos;
+    return Boolean(bundle && bundle.enabled !== false && JSON.stringify(bundle.PreToolUse || '').includes('pre-tool-use.sh'));
+  } catch (e) {
+    return false;
+  }
 }
 
 function commitAskRuleWired(targetDir) {
@@ -4579,8 +4672,8 @@ function commitAskRuleWired(targetDir) {
 
 function describeCommitPolicy(policy) {
   return policy === 'agent'
-    ? 'agent (Claude Code agents commit via commit.sh --agent; you approve each commit in the permission prompt)'
-    : 'human (only you commit, via .agents/scripts/commit.sh in your own terminal)';
+    ? 'agent (when you ask, the agent runs commit.sh --agent; you approve each commit in the Claude Code or Antigravity prompt, elsewhere with devos commit)'
+    : 'human (only you commit, with devos commit in your own terminal; agents can propose a message)';
 }
 
 function runCommitPolicy(flags, positional) {
@@ -4593,11 +4686,11 @@ function runCommitPolicy(flags, positional) {
     const policy = readCommitPolicy(TARGET_DIR);
     const wired = commitAskRuleWired(TARGET_DIR);
     if (flags.json) {
-      console.log(JSON.stringify({ commitPolicy: policy, askRuleWired: wired }, null, 2));
+      console.log(JSON.stringify({ commitPolicy: policy, askRuleWired: wired, antigravityPromptWired: antigravityHooksWired(TARGET_DIR) }, null, 2));
       return;
     }
     console.log(`Commit policy: ${describeCommitPolicy(policy)}`);
-    if (policy === 'agent' && !wired) {
+    if (policy === 'agent' && !wired && !antigravityHooksWired(TARGET_DIR)) {
       console.log(`${colors.yellow}[ WARN ] ${DEVOS_COMMIT_ASK_RULE} is missing from .claude/settings.json permissions.ask; agent commits are refused until it is back (run: devos update).${colors.reset}`);
     }
     return;
@@ -4611,10 +4704,37 @@ function runCommitPolicy(flags, positional) {
     process.exit(1);
   }
   console.log(`${colors.green}[ OK ] Commit policy set: ${describeCommitPolicy(policy)}${colors.reset}`);
-  if (policy === 'agent' && !commitAskRuleWired(TARGET_DIR)) {
+  if (policy === 'agent' && !commitAskRuleWired(TARGET_DIR) && !antigravityHooksWired(TARGET_DIR)) {
     console.log(`${colors.yellow}[ WARN ] Run 'devos update' to add ${DEVOS_COMMIT_ASK_RULE} to .claude/settings.json; until then agent commits are refused.${colors.reset}`);
   }
   console.log('');
+}
+
+// devos commit: the human's way to commit from any shell, PowerShell included. It takes no
+// arguments on purpose, so an agent cannot use it to skip the spelling the prompts match on.
+function runCommit(positional) {
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: TARGET_DIR, encoding: 'utf8' });
+  const root = top.status === 0 ? top.stdout.trim() : TARGET_DIR;
+  const script = path.join(root, '.agents', 'scripts', 'commit.sh');
+  if (!fs.existsSync(script)) {
+    console.error(`${colors.red}[ FAIL ] ${script} is missing. Run 'devos init' or 'devos update' first.${colors.reset}`);
+    process.exit(1);
+  }
+  if (positional.length) {
+    console.error(`${colors.red}[ FAIL ] devos commit takes no arguments; it asks for the message.${colors.reset}`);
+    process.exit(1);
+  }
+  const res = runBash('.agents/scripts/commit.sh', [], { cwd: root, stdio: 'inherit' });
+  if (res.error) console.error(`${colors.red}[ FAIL ] ${res.error.message}${colors.reset}`);
+  process.exit(typeof res.status === 'number' ? res.status : 1);
+}
+
+// What the command modules in bin/lib/ need from this file.
+function libContext(flags, positional) {
+  return {
+    root: TARGET_DIR, packageDir: TEMPLATE_DIR, version: PKG.version, flags, positional, colors,
+    detectAgentShell, confirmPrompt, isOffline, readManifest: () => readManifestLenient(path.join(TARGET_DIR, '.agents'))
+  };
 }
 
 // Publishing telemetry upstream is a public, irreversible action, so only a
@@ -4640,8 +4760,39 @@ async function requirePublishConsent(flags, what) {
   return ok;
 }
 
+// devos telemetry actions [--since 1d]: what agents ran here (.agents/hooks/lib/action-log.js).
+function showActions(flags, telemetryDir) {
+  let from = 0;
+  if (flags.since) {
+    const m = /^(\d+)\s*(m|h|d|w)$/i.exec(flags.since);
+    from = m ? Date.now() - Number(m[1]) * { m: 60e3, h: 3600e3, d: 86400e3, w: 604800e3 }[m[2].toLowerCase()] : Date.parse(flags.since);
+    if (Number.isNaN(from)) {
+      console.error(`${colors.red}[ FAIL ] --since takes a length (30m, 6h, 1d, 2w) or a date, not '${flags.since}'.${colors.reset}`);
+      return 1;
+    }
+  }
+  const rows = ['actions.1.jsonl', 'actions.jsonl'].flatMap((f) => {
+    const file = path.join(telemetryDir, f);
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n') : [];
+  }).map((l) => { try { return JSON.parse(l); } catch (e) { return null; } }).filter((r) => r && Date.parse(r.time) >= from);
+  if (flags.json) {
+    console.log(JSON.stringify(rows, null, 2));
+    return 0;
+  }
+  if (!rows.length) {
+    console.log(`No agent actions recorded${flags.since ? ` since ${flags.since}` : ''}.`);
+    return 0;
+  }
+  rows.forEach((r) => {
+    const result = r.blocked ? `${colors.red}BLOCKED ${r.blocked}${colors.reset}` : (r.exit === null || r.exit === undefined ? '-' : `exit ${r.exit}`);
+    console.log(`${colors.gray}${r.time.slice(0, 19).replace('T', ' ')}${colors.reset}  ${String(r.harness).padEnd(11)} ${String(r.tool).padEnd(14)} ${result}  ${r.command}`);
+  });
+  console.log(`\n${rows.length} action(s), ${rows.filter((r) => r.blocked).length} blocked. Kept on this machine only (.agents/telemetry/actions.jsonl).`);
+  return 0;
+}
+
 async function runTelemetry(flags, positional) {
-  if (!flags.quiet && !flags.json && flags.dryRun !== true) printBanner();
+  if (!flags.quiet && !flags.json && flags.dryRun !== true && positional[0] !== 'actions') printBanner();
   const sub = (positional[0] || 'status').toLowerCase();
   const manifestPath = path.join(TARGET_DIR, '.agents', 'manifest.json');
   if ((sub === 'enable' || sub === 'disable') && !fs.existsSync(path.join(TARGET_DIR, '.agents'))) {
@@ -4654,6 +4805,11 @@ async function runTelemetry(flags, positional) {
   const reportsDir = path.join(telemetryDir, 'reports');
   const eventsPath = path.join(telemetryDir, 'events.jsonl');
   const isEnabled = manifest.telemetry !== 'off';
+
+  if (sub === 'actions') {
+    process.exitCode = showActions(flags, telemetryDir);
+    return;
+  }
 
   if (sub === 'enable') {
     manifest.telemetry = 'on';
@@ -4959,6 +5115,7 @@ async function runTelemetry(flags, positional) {
   console.log(`  Log Buffer:   ${path.relative(TARGET_DIR, eventsPath) || eventsPath}`);
   console.log(`  Total Events: ${eventCount}`);
   console.log(`\nCommands:`);
+  console.log(`  $ ${colors.cyan}devos telemetry actions${colors.reset}            Show what agents did in this project`);
   console.log(`  $ ${colors.cyan}devos telemetry report${colors.reset}             View RCA failure breakdown & recommendations`);
   console.log(`  $ ${colors.cyan}devos telemetry issue --dry-run${colors.reset}    Synthesize sanitized upstream issue`);
   console.log(`  $ ${colors.cyan}devos telemetry pr --dry-run${colors.reset}       Prepare sanitized diagnostic pull request`);
@@ -5592,6 +5749,12 @@ function runDoctor(flags) {
     results.push({ name: check.name, path: check.path, status, optional: Boolean(check.optional), exec: check.exec ? isExec : undefined, reason });
   });
 
+  const doctorPacks = readManifestLenient(path.join(TARGET_DIR, '.agents')).installedPacks;
+  if (Array.isArray(doctorPacks) && doctorPacks.includes('graft') && TEMPLATE_DIR !== TARGET_DIR) {
+    const health = require('./lib/graft.js').graftHealth(TARGET_DIR, isOffline);
+    results.push({ name: `Codebase map (graft${health.ok ? ` ${health.text}` : ''})`, path: path.join(TARGET_DIR, 'graft'), status: health.ok ? 'PASS' : 'WARN', optional: true, reason: health.ok ? undefined : health.text });
+  }
+
   if (flags.json) {
     console.log(JSON.stringify({ target: TARGET_DIR, passedCount, totalChecks: requiredTotal, results, instructionLoads: readInstructionLoads(TARGET_DIR) }, null, 2));
     if (failedRequired > 0) process.exit(1);
@@ -5729,6 +5892,7 @@ function runStatus(flags) {
       taskBoard: hasTaskBoard,
       designGate: hasDesign,
       testingGuide: hasTestingGuide,
+      cascade: require('./lib/cascade.js').summary(TARGET_DIR),
       manifest,
       harnesses: {
         claude: hasClaude,
@@ -5747,6 +5911,8 @@ function runStatus(flags) {
   console.log(`  Dev-OS Status: ${hasAgents ? colors.green + 'Initialized' : colors.yellow + 'Not Initialized'}${colors.reset}`);
   console.log(`  Telemetry:     ${manifest && manifest.telemetry === 'off' ? colors.gray + 'Off' : colors.green + 'Active (on - recommended)'}${colors.reset}`);
   console.log(`  Commits:       ${colors.cyan}${hasAgents ? readCommitPolicy(TARGET_DIR) : 'human'}${colors.reset}`);
+  const cascadeLine = require('./lib/cascade.js').summaryLine(TARGET_DIR);
+  if (cascadeLine) console.log(`  Cascade:       ${colors.cyan}${cascadeLine}${colors.reset}`);
   console.log(`  SDLC Mode:     ${manifest && manifest.mode ? colors.cyan + manifest.mode : colors.cyan + 'interactive'}${colors.reset}`);
   console.log(`  Design Gate:   ${hasDesign ? colors.green + 'Ready (DESIGN.md)' : colors.yellow + 'Pending DESIGN.md'}${colors.reset}`);
   console.log(`  Testing Guide: ${hasTestingGuide ? colors.green + 'Ready (docs/TESTING_GUIDE.md)' : colors.gray + 'None'}${colors.reset}`);
@@ -5764,7 +5930,7 @@ function runStatus(flags) {
     console.log(`  ${colors.yellow}[ WARN ] No POSIX shell: every Dev-OS hook exits 0 and nothing is enforced.${colors.reset}`);
     console.log(`           Install Git for Windows (it ships bash), or set DEVOS_SHELL.`);
   }
-  const hasGitleaks = spawnSync('which', ['gitleaks'], { encoding: 'utf8' }).status === 0 || fs.existsSync(path.join(TARGET_DIR, '.agents', 'bin', 'gitleaks'));
+  const hasGitleaks = Boolean(findOnPath('gitleaks')) || fs.existsSync(path.join(TARGET_DIR, '.agents', 'bin', 'gitleaks'));
   console.log(`  Secret Scanner:${hasGitleaks ? colors.green + ' Active (Gitleaks)' : colors.cyan + ' Active (Dev-OS built-in)'}${colors.reset}`);
   console.log(`  Memory Vault:  ${hasMemory ? colors.green + 'Active (.agents/memory/)' : colors.gray + 'None'}${colors.reset}`);
   console.log(`  Task Board:    ${hasTaskBoard ? colors.green + 'Active (docs/TASK_BOARD.md)' : colors.gray + 'None'}${colors.reset}`);
@@ -6077,7 +6243,7 @@ function pluginManifest() {
   return {
     name: PLUGIN_NAME,
     version: PKG.version,
-    description: 'Dev-OS multi-agent engineering OS: the 13-agent roster, slash commands, core skills, and lifecycle gate hooks.',
+    description: 'Dev-OS multi-agent engineering OS: the 14-agent roster, slash commands, core skills, and lifecycle gate hooks.',
     author: { name: author, url: 'https://github.com/olitech1010' },
     homepage: PKG.homepage || 'https://github.com/olitech1010/dev-os#readme',
     repository: 'https://github.com/olitech1010/dev-os',
@@ -6219,6 +6385,7 @@ async function main() {
     case 'init':
     case 'setup':
       await runInit(flags);
+      if (flags.withGraft) runPack(flags, ['add', 'graft']);
       break;
     case 'update':
     case 'upgrade':
@@ -6234,6 +6401,15 @@ async function main() {
     case 'commit-policy':
       runCommitPolicy(flags, positional);
       break;
+    case 'commit':
+      runCommit(positional);
+      break;
+    case 'remotes':
+      process.exitCode = await require('./lib/remotes.js').runRemotes(libContext(flags, positional));
+      break;
+    case 'cascade':
+      process.exitCode = await require('./lib/cascade.js').runCascadeCommand(libContext(flags, positional));
+      break;
     case 'mode':
       runMode(flags, positional);
       break;
@@ -6242,7 +6418,8 @@ async function main() {
       break;
     case 'doctor':
     case 'check':
-      runDoctor(flags);
+      if (flags.advisories) process.exitCode = await require('./lib/advisories.js').runAdvisories(libContext(flags, positional));
+      else runDoctor(flags);
       break;
     case 'pack':
     case 'packs':
@@ -6257,7 +6434,7 @@ async function main() {
       break;
     case 'skill':
     case 'skills':
-      runSkill(flags, positional);
+      process.exitCode = (await runSkill(flags, positional)) || 0;
       if (['add', 'install', 'sync', 'update', 'upgrade'].includes(positional[0])) refreshClaudeSkillLinks(flags);
       break;
     case 'spec':
@@ -6278,7 +6455,14 @@ async function main() {
       break;
     case 'eval':
     case 'benchmark':
-      runEval(flags, positional);
+      if (command === 'benchmark' && flags.harness) process.exitCode = await require('./lib/benchmark.js').runBenchmark(libContext(flags, positional));
+      else runEval(flags, positional);
+      break;
+    case 'secure':
+      process.exitCode = await require('./lib/secure.js').runSecure(libContext(flags, positional));
+      break;
+    case 'record':
+      process.exitCode = await require('./lib/record.js').runRecord(libContext(flags, positional));
       break;
     case 'design':
       await runDesign(flags, positional);

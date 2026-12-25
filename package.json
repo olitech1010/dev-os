@@ -1,6 +1,6 @@
 {
   "name": "@olives/devos",
-  "version": "5.3.0",
+  "version": "5.4.0",
   "publishConfig": {
     "access": "public"
   },
@@ -12,12 +12,12 @@
   },
   "scripts": {
     "start":          "node ./bin/devos.js",
-    "test":           "node ./scripts/smoke-test.js",
+    "test":           "node scripts/check-version.js && node scripts/run-tests.js",
     "eval":           "node ./scripts/eval-runner.js",
     "auto":           "node ./scripts/sdlc-runner.js",
     "sdlc":           "node ./scripts/sdlc-runner.js",
     "build:plugin":   "node ./bin/devos.js build-plugin",
-    "prepublishOnly": "node ./scripts/smoke-test.js"
+    "prepublishOnly": "npm test"
   },
   "repository": {
     "type": "git",
@@ -62,6 +62,7 @@
     ".agents/scripts/",
     ".agents/evals/suites/",
     ".agents/evals/conformance.json",
+    ".agents/evals/harness-tasks.json",
     ".agents/memory/decisions/",
     ".agents/memory/handoffs/",
     ".agents/catalog/",

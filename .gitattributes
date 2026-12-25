@@ -1,0 +1,4 @@
+# Shell scripts must keep LF when the repository is cloned on Windows.
+* text=auto
+*.sh text eol=lf
+*.gif binary

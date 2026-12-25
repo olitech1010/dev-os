@@ -1,0 +1,37 @@
+{
+  "note": "Small tasks with an answer a script can check. Used by: devos benchmark --harness claude,codex. A file check needs every pattern to match; 'run' is executed with node in the task folder after the agent has finished; exit 0 is a pass.",
+  "tasks": [
+    {
+      "id": "find-fact",
+      "prompt": "Which port does the server listen on in production? Read the code. Answer with the number only.",
+      "files": {
+        "src/config.js": "const base = 4000;\nmodule.exports = { port: process.env.NODE_ENV === 'production' ? base + 443 : base };\n",
+        "src/server.js": "const { port } = require('./config');\nrequire('http').createServer().listen(port);\n",
+        "README.md": "The server listens on port 3000.\n"
+      },
+      "answer": "\\b4443\\b"
+    },
+    {
+      "id": "fix-bug",
+      "prompt": "The function in src/total.js returns the wrong result when the list is empty or a quantity is missing (a missing quantity means 1). Fix it. Do not change its name or export.",
+      "files": { "src/total.js": "function total(items) {\n  return items.map((i) => i.price * i.quantity).reduce((a, b) => a + b);\n}\nmodule.exports = { total };\n" },
+      "run": "const { total } = require('./src/total.js'); const a = require('assert'); a.strictEqual(total([]), 0); a.strictEqual(total([{ price: 2, quantity: 3 }, { price: 5 }]), 11); a.strictEqual(total([{ price: 5, quantity: 0 }]), 0);"
+    },
+    {
+      "id": "small-feature",
+      "prompt": "Add src/slug.js that exports a function slugify(text): lower case, accents removed, every run of other characters becomes one hyphen, no hyphen at the start or end. No dependencies. CommonJS.",
+      "files": { "package.json": "{ \"name\": \"task\", \"version\": \"1.0.0\" }\n" },
+      "run": "const m = require('./src/slug.js'); const f = m.slugify || m; const a = require('assert'); a.strictEqual(f('  Crème Brûlée & Co. '), 'creme-brulee-co'); a.strictEqual(f('a--b'), 'a-b'); a.strictEqual(f('!!!'), '');"
+    },
+    {
+      "id": "rename-across-files",
+      "prompt": "Rename the function getUsr to getUser everywhere in this project, and nothing else.",
+      "files": {
+        "src/a.js": "function getUsr(id) { return { id }; }\nmodule.exports = { getUsr };\n",
+        "src/b.js": "const { getUsr } = require('./a');\nmodule.exports = (id) => getUsr(id).id;\n",
+        "docs/api.md": "Call `getUsr(id)` to load a user. The table is named usr.\n"
+      },
+      "run": "const fs = require('fs'); const a = require('assert'); a.strictEqual(require('./src/b.js')(7), 7); ['src/a.js', 'src/b.js', 'docs/api.md'].forEach((f) => a(!fs.readFileSync(f, 'utf8').includes('getUsr'), f)); a(fs.readFileSync('docs/api.md', 'utf8').includes('named usr'));"
+    }
+  ]
+}

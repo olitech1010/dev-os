@@ -18,7 +18,7 @@ bash .agents/scripts/ui-taste-check.sh [path]
 
 1. **Vector-Only Functional Iconography**: 100% cohesive SVGs (Lucide, Heroicons, Radix). Zero emojis in functional UI. Zero decorative sparkle icons.
 2. **Context-Aware Navigation & Profiles**: Bespoke workspace/user menus with dropdown popovers, status indicators, and keyboard navigation. No stereotyped 32px circle + email + naked door logout pill.
-3. **Domain-Grounded Color & Elevation**: Palettes derived from the project's industry (use `ui-ux-pro-max` if the optional `design-data` pack is installed). Intentional surface elevation (`--surface-base`, `--surface-raised`, `--surface-overlay`) instead of uniform pitch-black glassmorphism.
+3. **Domain-Grounded Color & Elevation**: Palettes derived from the project's industry and the references the human picked (`design-research`). Intentional surface elevation (`--surface-base`, `--surface-raised`, `--surface-overlay`) instead of uniform pitch-black glassmorphism.
 4. **Asymmetrical & Purposeful Layouts**: Bento grids with varied visual weight, split views, and distinct focal points. No assembly-line 3-card grids where every card looks identical.
 5. **Authentic Domain Entities**: Realistic data, terminology, numbers, and timestamps suited to the specific product (e.g., restaurant POS, fintech ledger, developer logs). Never use "John Doe" or "Lorem Ipsum".
 6. **Tactile Interactive Affordances**: Buttons visibly compress on click (`active:scale-[0.98]`), clickable cards display `cursor-pointer`, and all focusable elements feature high-contrast `focus-visible` rings.
@@ -195,7 +195,7 @@ Before submitting frontend code to QA, the developer must verify:
 - [ ] No emojis in JSX/HTML templates (use Lucide/Heroicons SVG).
 - [ ] No `Sparkles` or magic wand icons used as decorative crutches.
 - [ ] Profile and navigation components are contextual, accessible dropdowns/switchers.
-- [ ] Color palette is grounded in the project's domain (via `ui-ux-pro-max` when the `design-data` pack is installed).
+- [ ] Color palette is grounded in the project's domain and the picked references.
 - [ ] All buttons have `:active` depression (`active:scale-[0.98]`).
 - [ ] All inputs and interactive elements have high-contrast `focus-visible` rings.
 - [ ] All mock data uses realistic domain entities (no "John Doe" or "Acme").

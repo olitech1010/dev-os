@@ -7,7 +7,7 @@ workflow: direct
 argument-hint: "[path or diff target]"
 ---
 
-Perform a security scan on the specified target.
+Perform a security scan on the specified target. For a review of the whole repository, propose `devos secure --full --dry-run` first, show the human how many units it lists, and run it without `--dry-run` only after they agree: every unit costs tokens.
 
 Check for:
 - OWASP Top 10 patterns

@@ -62,7 +62,7 @@ if [ "$DELEGATION" = "true" ]; then
     devos_say "            [ IN_PROGRESS ] task with an Assignee exists in docs/TASK_BOARD.md."
     devos_say "            Intentional solo work requires DEVOS_SOLO_APPROVED=true."
 fi
-devos_say "Commit: raw 'git commit' is blocked. Use .agents/scripts/commit.sh."
+devos_say "Commit: raw 'git commit' is blocked. When the human asks for a commit: .agents/scripts/commit.sh --agent \"<type>(scope): <subject>\"."
 devos_say "=================================================="
 
 devos_flush_context ""

@@ -15,6 +15,7 @@
         "autonomous-sdlc",
         "testing-guide",
         "humanizer",
+        "design-research",
         "anti-ai-ui",
         "task-contract",
         "task-board",
@@ -154,6 +155,14 @@
         "eval-harness",
         "workflow-metrics"
       ]
+    },
+    "graft": {
+      "name": "Codebase Map (Graft)",
+      "description": "Opt-in. Maps the code once so agents ask where something is instead of re-reading files. Runs a pinned @nanonets/graft through npx (about 225 MB with its dependencies, Node 20.16+ or 22.3+).",
+      "skills": [
+        "codebase-map"
+      ],
+      "optIn": true
     }
   },
   "aliases": {

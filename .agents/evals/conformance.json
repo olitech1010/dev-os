@@ -1,7 +1,7 @@
 {
   "$comment": "Every external fact Dev-OS depends on, with the source and the date it was checked. The smoke test makes this binding: the CLI may not wire a hook event, emit a subagent frontmatter key, or use an OpenCode plugin hook that is not recorded here. scripts/check-conformance.js verifies that offline; with --fetch (CI only) it re-reads the doc pages and reports drift. The CLI itself never fetches.",
   "schemaVersion": "1.0.0",
-  "updated": "2026-11-09",
+  "updated": "2026-12-24",
   "stalenessWarningDays": 120,
   "harnesses": {
     "claude": {
@@ -156,7 +156,7 @@
       "docs": [
         {
           "url": "https://learn.chatgpt.com/docs/hooks",
-          "verified": "2026-11-08",
+          "verified": "2026-12-24",
           "how": "docs",
           "covers": "hook config schema, events, payloads, trust model"
         },
@@ -218,6 +218,12 @@
           "id": "codex-ask-unsupported",
           "claim": "Codex documents permissionDecision \"ask\" as not yet supported, so the Claude Code commit-approval prompt has no equivalent. Commit policy agent stays Claude-Code-only and the agent commit path is refused on other harnesses.",
           "verified": "2026-11-09"
+        },
+        {
+          "id": "codex-hook-ask-unsupported",
+          "claim": "A PreToolUse hook that answers \"ask\" is parsed, marked as failed, and the call continues. So commit.sh --agent only records a proposal in Codex.",
+          "verified": "2026-12-24",
+          "confidence": "doc-only"
         }
       ]
     },
@@ -310,7 +316,7 @@
       "docs": [
         {
           "url": "https://antigravity.google/docs/hooks?tab=cli",
-          "verified": "2026-11-08",
+          "verified": "2026-12-24",
           "how": "docs",
           "covers": "hook config locations, schema, events, payloads, output"
         }
@@ -326,7 +332,7 @@
       "schemaShape": "a named bundle with \"enabled\"; lifecycle handlers sit directly under the event key, tool events use matcher groups",
       "timeoutUnit": "seconds",
       "blocking": "a required {\"decision\":\"deny\"} with a reason; exit 2 is NOT documented as a denial",
-      "contextOutput": "injectSteps[].systemMessage; there is no additionalContext",
+      "contextOutput": "injectSteps[].systemMessage.systemMessage (the text is nested one level down); there is no additionalContext",
       "facts": [
         {
           "id": "antigravity-replaced-gemini",
@@ -363,6 +369,24 @@
           "id": "antigravity-exit-code-undocumented",
           "claim": "The docs say nothing about a non-zero exit, empty stdout, invalid JSON or a hook timeout. Dev-OS therefore never relies on an exit code here: every refusal prints a deny decision.",
           "verified": "2026-11-09"
+        },
+        {
+          "id": "antigravity-force-ask",
+          "claim": "PreToolUse decision force_ask \"Always prompts you for approval, ignoring cached permissions\". A decision needs exit 0. Dev-OS answers it for commit.sh --agent and git push.",
+          "verified": "2026-12-24",
+          "confidence": "doc-only"
+        },
+        {
+          "id": "antigravity-file-tools",
+          "claim": "Current file tools are write_file {Path, Content, Overwrite, Append}, edit_file {Path, Target, Replacement} and read_file {Path}. Target is the replaced text, never a path. The older write_to_file and replace_file_content spellings are still accepted.",
+          "verified": "2026-12-24",
+          "confidence": "doc-only"
+        },
+        {
+          "id": "antigravity-shell-marker-undocumented",
+          "claim": "No environment variable is documented for the shells Antigravity starts. ANTIGRAVITY_AGENT comes from the @vercel/detect-agent package, so commit.sh never relies on it alone.",
+          "verified": "2026-12-24",
+          "confidence": "doc-only"
         }
       ],
       "toolArgSpellings": {
@@ -389,6 +413,20 @@
         "multi_replace_file_content": [
           "TargetFile",
           "ReplacementChunks"
+        ],
+        "write_file": [
+          "Path",
+          "Content",
+          "Overwrite",
+          "Append"
+        ],
+        "edit_file": [
+          "Path",
+          "Target",
+          "Replacement"
+        ],
+        "read_file": [
+          "Path"
         ]
       },
       "decisionValues": [
@@ -469,6 +507,12 @@
           "claim": "tool.execute.before fires for every tool, including the lowercase read/grep tools, so the file gates must distinguish writers from readers themselves.",
           "verified": "2026-11-09",
           "confidence": "live"
+        },
+        {
+          "id": "opencode-saved-approval",
+          "claim": "A saved approval can satisfy an ask permission, so it is not a per-commit human answer. commit.sh --agent only records a proposal in OpenCode.",
+          "verified": "2026-12-24",
+          "confidence": "doc-only"
         }
       ]
     }

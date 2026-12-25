@@ -166,7 +166,7 @@ Returns a risk report with severity levels: **CRITICAL**, **HIGH**, **MEDIUM**, 
 ### UI Designer Agent
 **File:** `agents/ui-designer.md`
 
-Enforces the Mandatory Design Gate. Applies the `anti-ai-ui` skill and a matched design system to craft `DESIGN.md` at the project root before frontend development starts.
+Enforces the Mandatory Design Gate. Researches real designs of similar products (`design-research`), lets the human pick a direction from a board, and applies the `anti-ai-ui` skill to craft `DESIGN.md` at the project root before frontend development starts.
 
 - Matches a design system from the catalog (`devos design match` / `devos design apply`); uses the optional `ui-ux-pro-max` data (`design-data` pack) when installed
 - Authors `DESIGN.md` at project root with strict WCAG contrast compliance
@@ -249,7 +249,7 @@ Dev-OS 5.0 merged several agents. Old names keep working through this alias map,
 Dev-OS enforces a defense-in-depth quality pipeline to eliminate runtime failures, security leaks, and AI slop:
 
 1. **Layer 1: Design & Architecture Gate** (Pre-Authoring)
-   - UI Designer applies the `anti-ai-ui` skill and authors `DESIGN.md` at project root.
+   - UI Designer researches real references, gets the human's pick from a board, applies the `anti-ai-ui` skill and authors `DESIGN.md` at project root.
    - Enforced mechanically by `.agents/hooks/pre-tool-use.sh` before any UI component is authored.
 2. **Layer 2: Mechanical Scanners** (Zero-Dependency Automated Tools)
    - Secret Scanning: `gitleaks` (API keys, private keys, access tokens).
@@ -272,10 +272,13 @@ Dev-OS uses a **Staged Review** commit model:
 - After completing changes, the Developer presents a summary of all modifications.
 - The Human reviews the changes (including testing UI/logic in the browser).
 - The commit itself depends on the project's **commit policy** (`devos commit-policy`, stored as `commitPolicy` in `.agents/manifest.json`):
-  - `agent` (default in Claude Code projects): see below.
-  - `human` (default elsewhere): the Human runs `.agents/scripts/commit.sh` from their own terminal. `/commit` only stages files and proposes a message.
-  - `agent` (Claude Code only): when the Human asks for a commit, the agent stages the files and runs exactly `.agents/scripts/commit.sh --agent "<type>(scope): <subject>"` from the project root. Claude Code then shows the Human a permission prompt (ask rule `Bash(.agents/scripts/commit.sh *)`), which prompts in every permission mode and which no agent can answer. The Human approves or rejects that specific commit.
-- The approval is the permission prompt, not the policy switch. So `devos commit-policy` may be run by anyone, and switching to `agent` grants nothing without a human approving each commit. `git push` is also an ask rule: the agent pushes only after the Human approves the prompt.
+  - `agent` (default with Claude Code or Antigravity): when the Human asks for a commit, the agent stages the files and runs exactly `.agents/scripts/commit.sh --agent "<type>(scope): <subject>"` from the project root. What happens next depends on the harness:
+    - **Claude Code** shows the Human a permission prompt for that command (ask rule `Bash(.agents/scripts/commit.sh *)`), in every permission mode.
+    - **Antigravity** shows its own prompt, because the Dev-OS hook answers `force_ask`. The hook also leaves a one-time ticket for that exact message, and `commit.sh` commits only with it.
+    - **Codex, Cursor, Gemini CLI, OpenCode** have no prompt Dev-OS can rely on. The command saves the message as a proposal and commits nothing. The Human runs `devos commit` in a terminal and approves it there.
+  - `human` (default elsewhere): only the Human commits, with `devos commit` or `.agents/scripts/commit.sh` in their own terminal. The agent runs the same command to save a proposed message.
+- On Windows without a POSIX shell in front, use `node .agents/scripts/commit.js --agent "<message>"`. It takes the same arguments and has the same gate. Other scripts run as `node .agents/scripts/run.js <script>`.
+- The approval is the prompt or the Human's own terminal, not the policy switch. So `devos commit-policy` may be run by anyone, and switching to `agent` grants nothing without a human approving each commit. `git push` works the same way: the agent pushes only when asked, to a remote on the project's list (`devos remotes`), after the Human approves the prompt.
 - Never commit right after finishing work. Present the summary, wait until the Human asks for the commit (or approves your proposal to commit), then run the command. The prompt is the final check, not a replacement for asking.
 - This ensures the Human can inspect, test, and make corrections before anything is committed.
 
@@ -290,7 +293,7 @@ Dev-OS uses a **Staged Review** commit model:
    c. Security → scans for vulnerabilities
 5. Orchestrator → collects all verdicts. If any agent rejects, route back to Developer (see **Circuit Breaker** below)
 6. HUMAN CHECKPOINT → review changes, test in browser, approve
-7. HUMAN → commits via `.agents/scripts/commit.sh` (agents never auto-commit)
+7. HUMAN → asks for the commit and approves it, or commits with `devos commit` (agents never auto-commit)
 8. DevOps → prepares and executes deployment plan (requires Human approval)
 ```
 
@@ -495,6 +498,7 @@ All agents can reference these skills from `skills/`. Each skill is a directory 
 | `brainstorming/` | Design-before-code workflow; writes specs to `docs/specs/` | Architect, Developer |
 | `writing-plans/` | Bite-sized, test-first implementation plans in `docs/plans/` | Architect, Developer |
 | `spec-driven/` | Requirements (EARS), design, and traceable tasks in `docs/specs/<slug>/` | Architect, PM |
+| `design-research/` | Finds real designs of similar products, saves and studies them, and gets the human's pick from a board before `DESIGN.md` | UI Designer |
 | `anti-ai-ui/` | Required design skill: eliminates AI UI cliches and enforces authentic craft (absorbs `design`, `frontend-ui-engineering`, `web-design-guidelines`) | UI Designer, Developer, QA |
 | `ui-ux-pro-max/` | Optional design data (`design-data` pack) | UI Designer |
 | `token-optimization/` | Minimize AI token costs | All agents |
@@ -523,16 +527,16 @@ Merged skill names keep working: the CLI resolves them through the `aliases` map
 3. **No agent silently ignores a constraint.** If a standard cannot be met, surface it — don't work around it.
 4. **Agents do not argue with each other.** Conflicts escalate to the Orchestrator, then to the human.
 5. **When in doubt, ask.** A question takes 5 seconds. A wrong assumption costs hours.
-6. **Staged Review — agents never commit on their own initiative.** Agents keep changes small (one logical unit at a time), then stop and present a summary for human review. The human commits via `.agents/scripts/commit.sh`, or, with commit policy `agent`, asks the agent to commit and approves the Claude Code permission prompt (see Commit Model: Staged Review and `.agents/skills/git-ops/SKILL.md`).
+6. **Staged Review — agents never commit on their own initiative.** Agents keep changes small (one logical unit at a time), then stop and present a summary for human review. The human commits with `devos commit`, or, with commit policy `agent`, asks the agent to commit and approves that commit in the harness's prompt (see Commit Model: Staged Review and `.agents/skills/git-ops/SKILL.md`).
 7. **All documentation goes in `/docs`.** Any reports, implementation plans, PRDs, requirements, or other documentation must be saved into the `/docs/` folder in the project root.
-8. **Mechanical Commit Gate.** Every commit goes through `.agents/scripts/commit.sh` and needs a human approval. A human at a terminal types an `approve` token, the commit type, and the message on `/dev/tty`. Agent shells are refused by `commit.sh`, the git `pre-commit` hook, and the git `pre-merge-commit` hook whenever an agent-shell marker is set (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `GEMINI_CLI`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`, `CODEX_THREAD_ID`, `CURSOR_AGENT`, `AI_AGENT`), even when `DEVOS_COMMIT_APPROVED=true` is exported. The one exception is commit policy `agent` in Claude Code. There, `.agents/scripts/commit.sh --agent "<message>"`, run with exactly that spelling from the project root, is allowed once the human approves it in the Claude Code permission prompt. `commit.sh` checks the policy, the harness, the ask rule in `.claude/settings.json`, and its own invocation path; the PreToolUse hook blocks every other spelling (`bash commit.sh`, `./`, absolute paths, `source`, `eval`, substitutions) and blocks assigning `DEVOS_AGENT_COMMIT` inline. Codex, Gemini CLI and Cursor stay human-only. Raw `git commit` without `commit.sh` is blocked by the pre-commit hook. Headless commits (`DEVOS_HEADLESS_COMMIT=1 .agents/scripts/commit.sh "<type>: <subject>"`) are for CI pipelines only and require `CI=true`. Projects installed before these hooks existed must re-run `.agents/scripts/install-hooks.sh` (or `devos update`) to get them.
+8. **Mechanical Commit Gate.** Every commit goes through `.agents/scripts/commit.sh` and needs a human approval. A human at a terminal types an `approve` token, the commit type, and the message on `/dev/tty`. Agent shells are refused by `commit.sh`, the git `pre-commit` hook, and the git `pre-merge-commit` hook whenever an agent-shell marker is set (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `GEMINI_CLI`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`, `CODEX_THREAD_ID`, `CURSOR_AGENT`, `ANTIGRAVITY_AGENT`, `OPENCODE_CLIENT`, `AI_AGENT`), even when `DEVOS_COMMIT_APPROVED=true` is exported. The one exception is commit policy `agent` in Claude Code and Antigravity. There, `.agents/scripts/commit.sh --agent "<message>"`, run with exactly that spelling from the project root, commits once the human approves it in the harness's prompt. In every other harness the same command only saves a proposal, which the human approves with `devos commit`. `commit.sh` checks the policy, the harness, the approval channel (the ask rule in `.claude/settings.json`, or Antigravity's one-time ticket), and its own invocation path; the PreToolUse hook blocks every other spelling (`bash commit.sh`, `./`, absolute paths, `source`, `eval`, substitutions) and blocks assigning `DEVOS_AGENT_COMMIT` inline. Raw `git commit` without `commit.sh` is blocked by the pre-commit hook. Headless commits (`DEVOS_HEADLESS_COMMIT=1 .agents/scripts/commit.sh "<type>: <subject>"`) are for CI pipelines only and require `CI=true`. Projects installed before these hooks existed must re-run `.agents/scripts/install-hooks.sh` (or `devos update`) to get them.
 9. *(Merged into Rule 2. The number is kept so existing rule citations stay stable.)*
 10. **Circuit Breaker.** After 3 failed fix iterations on the same task (one iteration = one Developer fix attempt followed by the failing gate run), the loop halts. The Tech Lead gets exactly one arbitration attempt; if that fails or the requirement is ambiguous, halt and escalate to the Human. Full definition: **Circuit Breaker (canonical)** under Workflow Protocols.
 11. **Verify Before Implementing.** Agents must confirm library APIs, version compatibility, and patterns via the Researcher agent or official documentation before using unfamiliar features. No hallucinated API usage.
 12. **No Heavy Dependencies Without Approval.** Adding new dependencies with >5MB install size or >50 transitive dependencies requires explicit Human approval.
 13. **Session-End State Obligation.** Before concluding any working session that modifies code, dependencies, or configuration, the active agent MUST update `docs/CURRENT_STATE.md` with the completed/in-progress task, current status, and active branch. If an incident or notable failure was resolved, log it in `docs/LESSONS.md`.
 14. **Session-Start Freshness Check.** At session start, always run `git fetch --all --prune` and check `git status -sb` before scoping or beginning any task to prevent duplicate or regressive work on stale clones.
-15. **Mandatory Design Gate.** Creating or modifying frontend UI files (`*.tsx`, `*.jsx`, `*.vue`, `*.svelte`, `*.html`, `*.css`) without an established and approved `DESIGN.md` at the project root is strictly forbidden and mechanically blocked by runtime hooks. The UI Designer must first apply the required `anti-ai-ui` skill and produce `DESIGN.md` (the `ui-ux-pro-max` data in the optional `design-data` pack may inform tokens when installed).
+15. **Mandatory Design Gate.** Creating or modifying frontend UI files (`*.tsx`, `*.jsx`, `*.vue`, `*.svelte`, `*.html`, `*.css`) without an established and approved `DESIGN.md` at the project root is strictly forbidden and mechanically blocked by runtime hooks. The UI Designer first collects real references with the `design-research` skill and gets the human's pick from the board (in `/auto`, records its own pick and the reason), then applies the required `anti-ai-ui` skill and produces `DESIGN.md`. The brand catalog is the fallback when research yields nothing or the human asks for it.
 16. **Mechanical Humanizer Gate.** Owned by the Tech Writer. All documentation, PR summaries, PRDs, and marketing copy in `/docs/` must pass the Humanizer scan (`.agents/scripts/humanize-check.sh`) before acceptance. Robotic AI writing tells (not-X-but-Y, forced triads, inflated fluff) are forbidden.
 17. **Universal Test Credentials.** All development seed fixtures, test accounts, and interactive walkthroughs (`docs/TESTING_GUIDE.md`) must use `devos123` as the universal password to eliminate authentication friction.
 18. **Anti-Amnesia Delegation Mandate.** The Orchestrator and active agents must never act as a monolithic solo worker bypassing specialist agents and skills. Every task must be properly triaged and routed.

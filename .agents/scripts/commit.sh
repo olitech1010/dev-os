@@ -9,9 +9,11 @@
 #   .agents/scripts/commit.sh                 interactive: approval token, type and message are
 #                                             read from the controlling terminal (/dev/tty)
 #   .agents/scripts/commit.sh --agent "<type>[(scope)][!]: <subject>[\n\n<body>]"
-#                                             Claude Code agent, only with commitPolicy "agent":
-#                                             the human approves through the Claude Code permission
-#                                             prompt (ask rule Bash(.agents/scripts/commit.sh *))
+#                                             for agents, with commitPolicy "agent". Claude Code and
+#                                             Antigravity ask the human to approve the command. In any
+#                                             other harness this commits nothing: it saves the message
+#                                             as a proposal that the human approves with commit.sh.
+#   Windows (PowerShell, cmd.exe): node .agents/scripts/commit.js ... takes the same arguments.
 #   DEVOS_HEADLESS_COMMIT=1 .agents/scripts/commit.sh "<type>[(scope)][!]: <subject>"
 #                                             CI only (requires CI=true and no agent-shell marker):
 #                                             no prompt; the message must be conventional
@@ -20,15 +22,12 @@
 # answered the Claude Code permission prompt in --agent mode); the commit message is valid.
 # It does NOT run tests or QA itself.
 #
-# Agent shells (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, GEMINI_CLI, CODEX_SANDBOX,
-# CODEX_SANDBOX_NETWORK_DISABLED, CODEX_THREAD_ID, CURSOR_AGENT, AI_AGENT) are refused unless
-# ALL of these hold (the --agent path):
-#   - .agents/manifest.json has "commitPolicy": "agent" (set by the human: devos commit-policy agent)
-#   - the shell is Claude Code (CLAUDECODE set, no other harness marker): only Claude Code has a
-#     permission prompt that an agent cannot answer and that holds in every permission mode
-#   - .claude/settings.json lists Bash(.agents/scripts/commit.sh *) under permissions.ask
-#   - the script runs as ".agents/scripts/commit.sh" from the repository root, so the ask rule
-#     matched the command (the PreToolUse hook blocks every other spelling)
+# Who may commit from an agent shell:
+#   Claude Code  the ask rule is in .claude/settings.json and the command has the literal spelling
+#                that the rule matches, so the human answered the permission prompt.
+#   Antigravity  the PreToolUse hook answered "force_ask" and left a one-time ticket in the git
+#                directory holding the hash of this exact message. No ticket, no commit.
+#   Others       nobody; the message is saved as a proposal and the human runs commit.sh.
 # Headless mode also requires CI=true. The PreToolUse hook is only the first line of defense;
 # these checks hold even when the hook's command-text parser is bypassed.
 
@@ -61,9 +60,9 @@ if [ "${1:-}" = "--agent" ]; then
 fi
 
 # Keep in sync with AGENT_MARKERS in .agents/hooks/lib/hook-input.js and the pre-commit hook.
-AGENT_MARKERS="CLAUDECODE CLAUDE_CODE_ENTRYPOINT GEMINI_CLI CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID CURSOR_AGENT AI_AGENT"
-# Markers of harnesses other than Claude Code: these never get the --agent path.
-OTHER_HARNESS_MARKERS="GEMINI_CLI CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID CURSOR_AGENT"
+AGENT_MARKERS="CLAUDECODE CLAUDE_CODE_ENTRYPOINT GEMINI_CLI CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID CURSOR_AGENT ANTIGRAVITY_AGENT OPENCODE_CLIENT AI_AGENT"
+# Harnesses with no approval prompt Dev-OS can rely on: --agent only records a proposal there.
+PROPOSAL_ONLY_MARKERS="GEMINI_CLI CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID CURSOR_AGENT OPENCODE_CLIENT"
 AGENT_MARKER=""
 for marker in $AGENT_MARKERS; do
     if [ -n "${!marker:-}" ]; then
@@ -72,10 +71,45 @@ for marker in $AGENT_MARKERS; do
     fi
 done
 
-ASK_RULE='Bash(.agents/scripts/commit.sh *)'
+if [ "${DEVOS_COMMIT_LAUNCHER:-}" = "js" ]; then
+    ASK_RULE='Bash(node .agents/scripts/commit.js *)'
+    SELF='node .agents/scripts/commit.js'
+else
+    ASK_RULE='Bash(.agents/scripts/commit.sh *)'
+    SELF='.agents/scripts/commit.sh'
+fi
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "Not inside a git repository."
 REPO_ROOT=$(cd "$(git rev-parse --show-toplevel)" && pwd -P)
+TICKET=$(git rev-parse --git-path devos-commit-ticket)
+GRANT=$(git rev-parse --git-path devos-commit-grant)
+PROPOSAL=$(git rev-parse --git-path devos-commit-proposal)
+TICKET_MAX_AGE=1800
+
+check_message() {
+    printf '%s\n' "$1" | head -n 1 | grep -Eq "^($COMMIT_TYPES)(\([a-z0-9._/-]+\))?!?: .+" \
+        || fail "Commit message is not a Conventional Commit: '$(printf '%s\n' "$1" | head -n 1)'" \
+            "Expected: <type>[(scope)][!]: <subject>, type one of: ${COMMIT_TYPES//|/, }"
+}
+
+sha256_text() {
+    printf '%s' "$1" | node -e 'const h=require("crypto").createHash("sha256");process.stdin.on("data",d=>h.update(d)).on("end",()=>console.log(h.digest("hex")))' 2>/dev/null
+}
+
+# take_ticket <message>: use up the one-time ticket the hook left. 0 when it is fresh and was
+# issued for exactly this message. The ticket is removed whatever the answer.
+TICKET_WHY=""
+take_ticket() {
+    if [ ! -f "$TICKET" ]; then TICKET_WHY="none"; return 1; fi
+    local harness="" stamp="" sha="" now
+    read -r harness stamp sha < "$TICKET"
+    rm -f "$TICKET"
+    now=$(date +%s)
+    case "$stamp" in ''|*[!0-9]*) TICKET_WHY="unreadable"; return 1 ;; esac
+    if [ $((now - stamp)) -gt "$TICKET_MAX_AGE" ]; then TICKET_WHY="expired"; return 1; fi
+    if [ "$sha" != "$(sha256_text "$1")" ]; then TICKET_WHY="for a different message"; return 1; fi
+    return 0
+}
 
 agent_policy_enabled() {
     [ -f "$REPO_ROOT/.agents/manifest.json" ] \
@@ -94,33 +128,43 @@ ask_rule_wired() {
     ' "$REPO_ROOT/.claude/settings.json" "$ASK_RULE" 2>/dev/null
 }
 
+# AGENT_PATH: prompt (a human approved this command), proposal (record it for the human).
+AGENT_PATH=""
 if [ "$AGENT_MODE" = "1" ]; then
-    [ -n "$AGENT_MARKER" ] || fail "--agent is only for Claude Code agent sessions." \
-        "Humans: run .agents/scripts/commit.sh with no arguments."
-    agent_policy_enabled || fail "Agent commits are disabled (commitPolicy is not \"agent\")." \
-        "Present your changes for human review and ask the human to commit." \
-        "To let the agent commit with per-commit approval in the Claude Code prompt: devos commit-policy agent"
-    for marker in $OTHER_HARNESS_MARKERS; do
-        [ -z "${!marker:-}" ] || fail "Agent commits are only supported in Claude Code ($marker is set)." \
-            "Ask the human to run .agents/scripts/commit.sh from their own terminal."
-    done
-    [ -n "${CLAUDECODE:-}" ] || fail "Agent commits need a Claude Code shell (CLAUDECODE is not set)." \
-        "Ask the human to run .agents/scripts/commit.sh from their own terminal."
-    ask_rule_wired || fail "The Claude Code approval prompt is not wired." \
-        "$ASK_RULE must be listed under permissions.ask in .claude/settings.json (run: devos update)."
-    [ "$0" = ".agents/scripts/commit.sh" ] && [ "$(pwd -P)" = "$REPO_ROOT" ] \
-        || fail "Run exactly: .agents/scripts/commit.sh --agent \"<message>\" from the repository root." \
-            "Any other spelling skips the Claude Code approval prompt."
     [ "$HEADLESS" = "0" ] || fail "DEVOS_HEADLESS_COMMIT cannot be combined with --agent."
-elif [ -n "$AGENT_MARKER" ]; then
-    if agent_policy_enabled && [ -n "${CLAUDECODE:-}" ]; then
-        fail "Agent sessions commit with: .agents/scripts/commit.sh --agent \"<type>(scope): <subject>\"" \
-            "Claude Code then asks the human to approve the commit."
+    [ -n "${1:-}" ] || fail "--agent requires the commit message as the next argument." \
+        "Usage: $SELF --agent \"feat(scope): subject\""
+    check_message "$1"
+    PROPOSAL_ONLY=""
+    for marker in $PROPOSAL_ONLY_MARKERS; do
+        if [ -n "${!marker:-}" ]; then PROPOSAL_ONLY="$marker"; break; fi
+    done
+    if ! agent_policy_enabled; then
+        [ -z "${CLAUDECODE:-}" ] || [ -n "$PROPOSAL_ONLY" ] || fail "Agent commits are disabled (commitPolicy is not \"agent\")." \
+            "Present your changes for human review and ask the human to commit." \
+            "To let the agent commit with per-commit approval in the prompt: devos commit-policy agent"
+        AGENT_PATH="proposal"
+    elif [ -n "$PROPOSAL_ONLY" ]; then
+        AGENT_PATH="proposal"
+    elif [ -n "${CLAUDECODE:-}" ]; then
+        ask_rule_wired || fail "The Claude Code approval prompt is not wired." \
+            "$ASK_RULE must be listed under permissions.ask in .claude/settings.json (run: devos update)."
+        [ "$0" = ".agents/scripts/commit.sh" ] && [ "$(pwd -P)" = "$REPO_ROOT" ] \
+            || fail "Run exactly: $SELF --agent \"<message>\" from the repository root." \
+                "Any other spelling skips the Claude Code approval prompt."
+        AGENT_PATH="prompt"
+    elif take_ticket "$1"; then
+        AGENT_PATH="prompt"
+    elif [ "$TICKET_WHY" = "none" ]; then
+        AGENT_PATH="proposal"
+    else
+        fail "The approval for this commit is $TICKET_WHY." \
+            "Run the command again with the message as one plain quoted argument (no variables, substitutions or line continuations)."
     fi
+elif [ -n "$AGENT_MARKER" ]; then
     fail "Refusing to commit from an AI agent shell ($AGENT_MARKER is set)." \
-        "Commits need a human: stop, present a summary for review, and ask the human to run" \
-        ".agents/scripts/commit.sh from their own terminal." \
-        "(In Claude Code, agent commits with per-commit approval: devos commit-policy agent)"
+        "Agent sessions commit with: $SELF --agent \"<type>(scope): <subject>\"" \
+        "The human then approves it, in the harness prompt or by running $SELF themselves."
 fi
 
 if [ "$HEADLESS" = "1" ] && [ "${CI:-}" != "true" ]; then
@@ -147,22 +191,32 @@ prompt_tty() {
     printf '%s' "$reply"
 }
 
-# 1. Agent path (Claude Code, commitPolicy "agent"): the human approved this exact command in
-#    the Claude Code permission prompt before it ran. The message is the first argument.
-if [ "$AGENT_MODE" = "1" ]; then
-    MESSAGE="${1:-}"
-    [ -n "$MESSAGE" ] || fail "--agent requires the commit message as the next argument." \
-        "Usage: .agents/scripts/commit.sh --agent \"feat(scope): subject\""
-    if ! printf '%s\n' "$MESSAGE" | head -n 1 | grep -Eq "^($COMMIT_TYPES)(\([a-z0-9._/-]+\))?!?: .+"; then
-        fail "Commit message is not a Conventional Commit: '$(printf '%s\n' "$MESSAGE" | head -n 1)'" \
-            "Expected: <type>[(scope)][!]: <subject>, type one of: ${COMMIT_TYPES//|/, }"
-    fi
-    echo "[ OK ] Agent commit approved through the Claude Code permission prompt (commitPolicy: agent)."
+# 1a. No prompt in this harness: leave the message for the human. Nothing is committed.
+if [ "$AGENT_PATH" = "proposal" ]; then
+    printf '%s\n' "$1" > "$PROPOSAL" || fail "Could not save the commit proposal."
+    echo "[ WARN ] Not committed: this harness has no approval prompt Dev-OS can rely on, so the human approves."
+    echo "Proposed message:"
+    printf '%s\n' "$1" | sed 's/^/    /'
+    git diff --cached --stat
+    echo ""
+    echo "Tell the human to run ONE of these in their own terminal, then type 'approve':"
+    echo "    .agents/scripts/commit.sh            (macOS, Linux, Git Bash)"
+    echo "    node .agents/scripts/commit.js       (Windows PowerShell or cmd.exe)"
+    exit 1
+fi
+
+# 1b. A human approved this exact command in the harness prompt before it ran.
+if [ "$AGENT_PATH" = "prompt" ]; then
+    echo "[ OK ] Agent commit approved in the harness permission prompt (commitPolicy: agent)."
     echo "Staged changes:"
     git diff --cached --stat
     echo ""
-    printf '%s\n' "$MESSAGE" | DEVOS_COMMIT_APPROVED=true DEVOS_AGENT_COMMIT=1 git commit -F - \
+    # The pre-commit hook accepts an agent commit only while this file exists.
+    date +%s > "$GRANT"
+    trap 'rm -f "$GRANT"' EXIT
+    printf '%s\n' "$1" | DEVOS_COMMIT_APPROVED=true DEVOS_AGENT_COMMIT=1 git commit -F - \
         || fail "git commit failed (see pre-commit output above)."
+    rm -f "$PROPOSAL"
     echo "[ OK ] Commit successful!"
     exit 0
 fi
@@ -196,6 +250,24 @@ echo "Staged changes:"
 git diff --cached --stat
 echo ""
 
+# A message an agent proposed (see 1a). Approving it is the whole interaction.
+if [ -s "$PROPOSAL" ]; then
+    echo "Message proposed by the agent:"
+    sed 's/^/    /' "$PROPOSAL"
+    echo ""
+    TOKEN=$(prompt_tty "Type 'approve' to commit with this message, 'edit' to write your own, anything else to stop: ")
+    case "$TOKEN" in
+        approve)
+            check_message "$(cat "$PROPOSAL")"
+            DEVOS_COMMIT_APPROVED=true git commit -F "$PROPOSAL" || fail "git commit failed (see pre-commit output above)."
+            rm -f "$PROPOSAL"
+            echo "[ OK ] Commit successful!"
+            exit 0 ;;
+        edit) ;;
+        *) fail "Not approved. Commit aborted; the proposal is kept." ;;
+    esac
+fi
+
 TOKEN=$(prompt_tty "Human Approval Token (type 'approve' to proceed): ")
 [ "$TOKEN" = "approve" ] || fail "Invalid human approval token. Commit aborted."
 echo "[ OK ] Human approval verified."
@@ -211,5 +283,6 @@ COMMIT_MESSAGE=$(prompt_tty "Commit Message: ")
 echo ""
 echo "Executing: git commit -m \"$COMMIT_TYPE: $COMMIT_MESSAGE\""
 DEVOS_COMMIT_APPROVED=true git commit -m "$COMMIT_TYPE: $COMMIT_MESSAGE" || fail "git commit failed (see pre-commit output above)."
+rm -f "$PROPOSAL"
 
 echo "[ OK ] Commit successful!"
