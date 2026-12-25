@@ -55,6 +55,16 @@ function table(rows) {
   }).join('\n');
 }
 
+/** "haiku" goes to every harness; "claude=haiku,opencode=opencode/big-pickle" names one each. */
+function modelFor(spec, ids) {
+  const parts = String(spec || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!parts.some((p) => p.includes('='))) return () => parts[0];
+  const named = new Map(parts.map((p) => { const at = p.indexOf('='); return [p.slice(0, at), p.slice(at + 1)]; }));
+  const bad = [...named].find(([id, model]) => !ids.includes(id) || !model);
+  if (bad) throw new Error(`--model ${bad[0] || '='}: use <harness>=<model> with a harness from --harness (${ids.join(', ')}).`);
+  return (id) => named.get(id);
+}
+
 async function runBenchmark({ root, packageDir, version, flags, colors }) {
   const ids = [...new Set(String(flags.harness).split(',').map((s) => s.trim()).filter(Boolean))];
   const unknown = ids.filter((id) => !ADAPTERS[id]);
@@ -62,6 +72,8 @@ async function runBenchmark({ root, packageDir, version, flags, colors }) {
     console.error(`${colors.red}[ FAIL ] Unknown harness: ${unknown.join(', ')}. Known: ${Object.keys(ADAPTERS).join(', ')}.${colors.reset}`);
     return 1;
   }
+  let model;
+  try { model = modelFor(flags.model, ids); } catch (e) { console.error(`${colors.red}[ FAIL ] ${e.message}${colors.reset}`); return 1; }
   let tasks = loadTasks(root, packageDir);
   if (flags.limit > 0) tasks = tasks.slice(0, flags.limit);
   const states = ids.map((id) => harnessStatus(id));
@@ -77,11 +89,11 @@ async function runBenchmark({ root, packageDir, version, flags, colors }) {
   const results = await Promise.all(ready.map(async (s) => {
     const rows = [];
     for (const task of tasks) {
-      const r = await runTask(s.id, task, flags.model || undefined);
+      const r = await runTask(s.id, task, model(s.id));
       rows.push(r);
       say(`  ${r.pass ? `${colors.green}[ OK ]` : `${colors.red}[ FAIL ]`}${colors.reset} ${s.name}: ${task.id}${r.problem ? ` (${r.problem})` : ''}`);
     }
-    return { harness: s.id, name: s.name, passed: rows.filter((r) => r.pass).length, total: rows.length, tokens: sum(rows, 'tokens'), costUsd: sum(rows, 'costUsd'), ms: sum(rows, 'ms'), tasks: rows };
+    return { harness: s.id, name: s.name, model: model(s.id) || null, passed: rows.filter((r) => r.pass).length, total: rows.length, tokens: sum(rows, 'tokens'), costUsd: sum(rows, 'costUsd'), ms: sum(rows, 'ms'), tasks: rows };
   }));
 
   const now = new Date();
