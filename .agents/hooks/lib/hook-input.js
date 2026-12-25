@@ -803,6 +803,8 @@ function unsafeDelete(target, ctx) {
     return !/^(\.\/)?[A-Za-z0-9_][^~]*\/$/.test(lead) || /(^|\/)\.\.(\/|$)/.test(e.value) || ctx.cwdUnknown;
   }
   let v = e.value;
+  // "C:x" is relative to drive C's current folder, which the command line does not tell us.
+  if (/^[A-Za-z]:(?![\\/])/.test(v)) return true;
   if (process.platform === 'win32') v = v.replace(/^\/([A-Za-z])(\/|$)/, '$1:/');
   else if (/^[A-Za-z]:/.test(v)) return true;
   if (ctx.cwdUnknown && !path.isAbsolute(v)) return true;
@@ -1567,12 +1569,13 @@ function protectedPaths(cands, ctx) {
   const hits = [];
   cands.forEach((t) => {
     if (typeof t !== 'string' || !t) return;
-    const raw = t.replace(/\/+$/, '');
+    const posix = (x) => (process.platform === 'win32' ? x.replace(/\\/g, '/') : x);
+    const raw = posix(t).replace(/\/+$/, '');
     let hit = PROTECTED_RE.test(raw) || STATE_NAME_RE.test(raw);
     if (!hit) {
       const e = expandPath(t, ctx);
       if (e.resolved) {
-        const abs = realish(path.resolve(ctx.cwd, e.value)).replace(/\/+$/, '');
+        const abs = posix(realish(path.resolve(ctx.cwd, e.value))).replace(/\/+$/, '');
         hit = PROTECTED_RE.test(abs) || STATE_NAME_RE.test(abs);
       } else {
         hit = /(^|\/)\.git\//i.test(raw);

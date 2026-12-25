@@ -1510,7 +1510,8 @@ function isCommandSkill(skillDir) {
 function readCommand(destAgents, name) {
   const file = path.join(destAgents, 'commands', `${name}.md`);
   if (!fs.existsSync(file)) return null;
-  const { data, body } = parseFrontmatter(fs.readFileSync(file, 'utf8'));
+  // A Windows checkout has CRLF; what is generated from it must not depend on that.
+  const { data, body } = parseFrontmatter(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'));
   const declared = safeFileStem(data.agent, 'orchestrator');
   return {
     body: body.trim(),
@@ -1591,7 +1592,7 @@ function adaptAgentsForAntigravity(targetDir) {
   fs.readdirSync(dir).filter((f) => f.endsWith('.md')).forEach((f) => {
     const file = path.join(dir, f);
     const raw = fs.readFileSync(file, 'utf8');
-    const next = antigravityAgentSource(raw);
+    const next = antigravityAgentSource(raw.replace(/\r\n/g, '\n'));
     if (next !== raw) fs.writeFileSync(file, next, 'utf8');
   });
 }
