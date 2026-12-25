@@ -35,7 +35,7 @@ const snapshot = (dir) => {
     const p = path.join(d, e.name);
     if (e.name === '.git') return;
     if (e.isDirectory()) walk(p);
-    else out[path.relative(dir, p)] = e.isSymbolicLink() ? fs.readlinkSync(p) : fs.readFileSync(p, 'utf8').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'T').split(dir).join('DIR');
+    else out[path.relative(dir, p).split(path.sep).join('/')] = e.isSymbolicLink() ? fs.readlinkSync(p) : fs.readFileSync(p, 'utf8').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'T').split(dir).join('DIR');
   });
   walk(dir);
   return out;
