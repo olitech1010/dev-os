@@ -4,7 +4,7 @@
 
 **by Clement Olives · Olives Technologies**
 
-![Version](https://img.shields.io/badge/version-v5.4.0-blue.svg)
+![Version](https://img.shields.io/badge/version-v5.5.0-blue.svg)
 ![npm](https://img.shields.io/badge/npm-%40olives%2Fdevos-red.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
@@ -43,7 +43,7 @@ npx @olives/devos init --existing --stack nextjs      # non-interactive, existin
 npx github:olitech1010/dev-os init                    # straight from GitHub
 ```
 
-`init` makes no network calls by default (`DEVOS_OFFLINE=1` also skips every optional network step). Pass `--install-gitleaks` to install Gitleaks. With no `--harness`, configuration for every supported harness is written.
+`init` makes no network calls by default (`DEVOS_OFFLINE=1` also skips every optional network step). Pass `--install-gitleaks` to install Gitleaks. With no `--harness`, configuration for every supported harness is written. Without a terminal (an agent or CI running it), `init` treats a folder with files as `--existing` and an empty one as `--fresh`.
 
 Verify the install:
 
@@ -93,7 +93,11 @@ Run `devos update` (alias `upgrade`) in each project. It migrates a 4.x install 
 - Retired agents and commands are removed only when Dev-OS generated them and nobody edited them. Edited files stay in place with a `[ WARN ]`.
 - An edited `.claude/agents` or `.claude/commands` file, or a file of yours that shares a Dev-OS name, is kept.
 - Customized skills are kept.
-- Your own text outside the Dev-OS markers in managed files, your own hooks in `.agents/hooks/`, an existing `opencode.json` (Dev-OS merges into it), installed packs, and a recorded `--no-hooks` choice.
+- Your own text outside the Dev-OS markers in managed files, your own hooks in `.agents/hooks/`, your own keys in `opencode.json`, installed packs, and a recorded `--no-hooks` choice.
+
+**Retired rule files.** `ANTIGRAVITY.md`, `.cursorrules` and `.windsurfrules` are no longer written. On update the Dev-OS block is removed (after a backup); text of your own stays.
+
+**Replaced files.** `update` and `init --existing` name every Dev-OS file they overwrote that differed from what Dev-OS last wrote.
 
 **Backups.** Every update copies `.agents/` to `.agents/_backup/<timestamp>/` first, and the migration copies every file it touches to `.agents/_backup/migration-<timestamp>/`.
 
@@ -203,7 +207,7 @@ Common flags:
 | Flag | Meaning |
 |---|---|
 | `-s, --stack <name>` | `nextjs`, `laravel`, `django`, `react-native`, `express`, `fastapi`, `universal` |
-| `--harness <list>` | Comma list of `claude`, `cursor`, `opencode`, `antigravity`, `gemini`, `codex` |
+| `--harness <list>` | Comma list of `claude`, `cursor`, `opencode`, `antigravity`, `gemini`, `codex`, `agents` (also `deepseek`, `other`) |
 | `-p, --platform <name>` | Older single-platform form; also accepts `all` |
 | `--all-harnesses` | Write files for every harness |
 | `-m, --mode <name>` | `interactive`, `guided`, `auto`, `audit` |
@@ -288,11 +292,12 @@ Git for Windows ships bash, so almost every Windows machine with git already sat
 ### Turning the gates off
 
 ```
-devos hooks off        # removes only Dev-OS's entries; your own hooks stay
+devos hooks off        # turns the agent hook gates off; your own hooks stay
 devos hooks on         # puts them back
 ```
 
-`off` is recorded in `.agents/manifest.json`, and `devos update` honours it. Editing or renaming
+The git hooks and the commit and push rules in `.claude/settings.json` stay active.
+`off` is recorded in `.agents/manifest.json`; `devos update` and the OpenCode plugin honour it. Editing or renaming
 a generated config by hand does not survive the next update; this does.
 
 ### Claude Code hook events
@@ -362,7 +367,7 @@ Other rules:
 
 - The PreToolUse hook is a guard, not a sandbox. It parses command text, so `bash script.sh`, `python -c ...` and other interpreters running a file or string are not inspected. The git hooks and `commit.sh` are the backstop for commits; nothing backstops an arbitrary destructive script.
 - The `DEVOS_COMMIT_APPROVED` token stops accidental raw commits by humans. It is not a security boundary against a human, who can export it by hand.
-- The hooks run live-tested in Claude Code and OpenCode. For Codex, Cursor and Antigravity they are built from the vendors' documentation and tested against recorded inputs, not against the running tool.
+- The hooks are live-tested in Claude Code and OpenCode. For Codex, Cursor and Antigravity they are built from the vendors' documentation and tested against recorded inputs, not against the running tool.
 - Escape hatches exist for humans (`DEVOS_DESTRUCTIVE_APPROVED`, `DEVOS_SOLO_APPROVED` and the opt-outs above). They are read from the hook's environment, never from command text.
 
 ---
@@ -448,17 +453,21 @@ devos skill audit             # broken references, weak descriptions, unpinned n
 
 ## Multi-harness support
 
-Root `AGENTS.md` is the canonical cross-harness file. Dev-OS owns the block between its markers and regenerates it on update; keep your own notes outside the markers. The per-harness files are thin pointers that keep a Hard Rules digest.
+Root `AGENTS.md` is the canonical cross-harness file. Dev-OS owns the block between its markers and regenerates it on update; keep your own notes outside the markers. The per-harness files are short pointers to it, so the rules load once.
 
-| Harness | Files Dev-OS writes | How the rules load |
+| Harness | Files Dev-OS writes | How you run a workflow |
 |---|---|---|
-| Claude Code | `CLAUDE.md`, `.claude/agents/`, `.claude/commands/`, `.claude/skills/`, `.claude/settings.json` | `CLAUDE.md` imports `@AGENTS.md`; hooks run from `settings.json` |
-| Codex | `AGENTS.md`, `.codex/hooks.json` | Codex reads `AGENTS.md` directly; ten of the twelve hooks run once you trust them with `/hooks` |
-| Windsurf (`codex` target) | `.windsurfrules` | Points at `AGENTS.md` |
-| Cursor | `.cursor/rules/devos.mdc`, `.cursorrules`, `.cursor/hooks.json` | Cursor reads `AGENTS.md`; the rule has `alwaysApply: true`; nine hooks run in a trusted workspace |
-| OpenCode | `opencode.json`, `.opencode/plugins/devos.js` | `"instructions": [".agents/AGENTS.md"]`, merged into an existing file; the plugin runs the same hooks |
-| Google Antigravity | `ANTIGRAVITY.md`, `GEMINI.md`, `.agents/hooks.json` | Pointer to `AGENTS.md`; four hooks run from the workspace bundle |
-| Gemini CLI (retired) | `GEMINI.md` | Imports `@./AGENTS.md`. Google replaced Gemini CLI with Antigravity CLI on 2026-06-18, so no hooks are written for it |
+| Claude Code | `CLAUDE.md`, `.claude/agents/`, `.claude/commands/`, `.claude/skills/`, `.claude/settings.json` | `/auto`, `/fix`, `/design` |
+| OpenCode | `opencode.json`, `.opencode/commands/`, `.opencode/plugins/devos.js` | `/auto`, `/fix`, `/design` |
+| Codex | `.codex/hooks.json`, `.agents/skills/devos-*` | ask for the `devos-auto` skill |
+| Cursor | `.cursor/rules/devos.mdc`, `.cursor/hooks.json`, `.agents/skills/devos-*` | ask for the `devos-auto` skill |
+| Google Antigravity | `GEMINI.md`, `.agents/hooks.json`, `.agents/skills/devos-*`, Antigravity tool names in `.agents/agents/` | ask for the `devos-auto` skill |
+| Any other agent (`--harness agents`, `deepseek`, `other`) | `.agents/skills/devos-*` | ask for the `devos-auto` skill |
+| Gemini CLI | `GEMINI.md` | Imports `@./AGENTS.md`. Since 2026-06-18 Antigravity CLI replaces it for unpaid and Google One users; no hooks are written for it |
+
+Every install gets `AGENTS.md`. The `devos-*` skills cover auto, fix, design, redesign, review, test, refactor, secure, research, spec, deploy and commit.
+
+**DeepSeek.** DeepSeek models used inside Claude Code, Codex or OpenCode need that tool's harness. For DeepSeek Harness (`dsh`) use `--harness deepseek`: it reads `AGENTS.md` and `.agents/skills/`. Dev-OS writes no tool-call hooks for it, so only the git hooks check the work. `dsh` has an experimental bridge for Claude Code hooks; Dev-OS has not tested it.
 
 ### What each harness can enforce
 
@@ -467,12 +476,14 @@ Root `AGENTS.md` is the canonical cross-harness file. Dev-OS owns the block betw
 | Harness | Blocking | How it was checked |
 |---|---|---|
 | Claude Code | exit 2 denies | live |
-| OpenCode | the plugin throws to refuse a call | live (plugin discovery, load, and all three hooks exercised) |
+| OpenCode 2 and 1 | the plugin throws to refuse a call | live on 2026-12-25 with `@opencode/cli` 2.6.7 and `opencode-ai` 1.19.6, driven by a scripted local model: a `git commit` was refused and `echo` ran |
 | Codex | exit 2 denies, but **only after you run `/hooks` once to trust them** — trust is tied to each script's hash, so re-trust after `devos update` | fixture |
 | Cursor | exit 2 denies, in a trusted workspace | fixture |
 | Antigravity CLI | `{"decision":"deny"}`; it does not read exit 2 as a denial | fixture |
 
 "fixture" means Dev-OS tests the exact payload and output shapes that harness documents, but the harness is not installed here, so it has not been run end to end. The hooks are the same scripts everywhere; only the config file and the reply shape differ, and the shape is chosen by the `DEVOS_HOOK_FORMAT` tag the generated config puts on each command.
+
+Generic agents (`--harness agents`) have no tool-call gate; the git hooks are their only check.
 
 `.codex/instructions.md` and `OPENCODE.md` are retired. `devos update` removes them only when Dev-OS generated them, after a backup.
 

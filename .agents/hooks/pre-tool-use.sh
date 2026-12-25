@@ -11,7 +11,8 @@
 # Exit codes: 0 = allow, 2 = block (reason on stderr, which Claude Code feeds back to the model).
 #
 # Escape hatches (read from the hook's own environment, never from the command text):
-#   DEVOS_DESTRUCTIVE_APPROVED=true, DEVOS_COMMIT_APPROVED=true, DEVOS_SOLO_APPROVED=true.
+#   DEVOS_DESTRUCTIVE_APPROVED=true, DEVOS_COMMIT_APPROVED=true, DEVOS_SOLO_APPROVED=true,
+#   DEVOS_CONFIG_APPROVED=true (hooks, scripts, manifest and harness settings).
 #   Optional strict gates: DEVOS_ENFORCE_TASK_BOARD=1, DEVOS_ENFORCE_ORCHESTRATOR=1.
 #   DEVOS_TRIVIAL_FASTPATH=off disables the TRIVIAL fast path described below.
 #
@@ -37,8 +38,13 @@
 # file_path can be found.
 #
 # Gate state is off limits to tool calls: any write, move or delete of .git/devos-* (TRIVIAL
-# budget, session stamp) or .git/hooks/*, any Bash command naming the budget/stamp files, and
-# `git config core.hooksPath <value>` are blocked.
+# budget, session stamp) or .git/hooks/*, any command other than a plain reader naming the
+# budget/stamp files, and every way of setting core.hooksPath are blocked.
+# The gates' own code and the harness settings (.agents/hooks, .agents/scripts,
+# .agents/manifest.json, .claude/settings*.json, .codex, .cursor/hooks.json, the OpenCode plugin,
+# .git/config) need the person: Claude Code and Antigravity ask them, other harnesses refuse.
+# `devos init` and `devos update` run by the person are not tool calls and are not affected. In the
+# Dev-OS source repository itself (by its last commit) .agents/hooks and .agents/scripts are free.
 
 # Plugin mode (DEVOS_PLUGIN_MODE=1): stand down outside Dev-OS projects. See lib/common.sh.
 _DEVOS_HD="${BASH_SOURCE[0]%/*}"; [ "$_DEVOS_HD" = "${BASH_SOURCE[0]}" ] && _DEVOS_HD=.
@@ -92,7 +98,7 @@ fi
 PARSE=""; TOOL_NAME=""; COMMAND=""; ROOT=""; GIT_COMMIT="0"; APPROVAL_ENV="0"; MARKER_TAMPER="0"; COMMIT_SH="none"
 COMMIT_AGENT="0"; COMMIT_MSG_SHA=""; GIT_PUSH="0"; EXFIL=""; EXFIL_KIND=""; AUTO_RESUME="0"
 DESTRUCTIVE=""; UNSURE="0"; TARGETS=""; UTARGETS=""
-EDIT_EXISTS="0"; EDIT_LINES=""; EDIT_BYTES=""; SESSION_ID=""; PROTECTED=""; FALLBACK="0"
+EDIT_EXISTS="0"; EDIT_LINES=""; EDIT_BYTES=""; SESSION_ID=""; PROTECTED=""; GUARDED=""; DEVOS_ADMIN=""; FALLBACK="0"
 while IFS= read -r line; do
     case "$line" in
         PARSE=*)         PARSE="${line#PARSE=}" ;;
@@ -116,6 +122,8 @@ while IFS= read -r line; do
         EDIT_BYTES=*)    EDIT_BYTES="${line#EDIT_BYTES=}" ;;
         SESSION_ID=*)    SESSION_ID="${line#SESSION_ID=}" ;;
         PROTECTED=*)     [ -n "$PROTECTED" ] || PROTECTED="${line#PROTECTED=}" ;;
+        GUARDED=*)       [ -n "$GUARDED" ] || GUARDED="${line#GUARDED=}" ;;
+        DEVOS_ADMIN=*)   DEVOS_ADMIN="${line#DEVOS_ADMIN=}" ;;
         TARGET=*)        TARGETS="${TARGETS}${line#TARGET=}
 " ;;
         UTARGET=*)       UTARGETS="${UTARGETS}${line#UTARGET=}
@@ -142,6 +150,9 @@ fallback_reason() {
         || printf '%s' "$FB" | grep -Eq "${B}(bash|sh|zsh|dash|ksh|source|eval|\.)[[:space:]]+[^;&|]*commit\.sh"; then
         echo "commit.sh run in a non-canonical form"; return 0
     fi
+    if printf '%s' "$FB" | grep -Eq '\.claude/settings|\.agents/(manifest\.json|hooks/)|devos[^;&|]*[[:space:]](commit-policy|skill[[:space:]]+trust)'; then
+        echo "Dev-OS hooks or harness settings"; return 0
+    fi
     if printf '%s' "$FB" | grep -Eq 'devos-(trivial-budget|session-stamp|commit-ticket|commit-grant)|\.agents/config\.json|\.git/(worktrees/[^/]+/)?(devos-|hooks/)'; then
         echo "Dev-OS gate state (.git/devos-*, .git/hooks/*)"; return 0
     fi
@@ -163,7 +174,7 @@ fallback_reason() {
     if printf '%s' "$FB" | grep -Eq "${B}git[^;&|]*[[:space:]](push|remote[[:space:]]+(add|set-url)|clone[^;&|]*--mirror)|${B}gh[[:space:]]+repo[[:space:]]+(create|fork)"; then
         echo "git push or remote change (the exfiltration gate needs the parser)"; return 0
     fi
-    if printf '%s' "$FB" | grep -Eq "(ANTIGRAVITY_AGENT|OPENCODE_CLIENT|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|GEMINI_CLI|CODEX_SANDBOX|CODEX_THREAD_ID|CURSOR_AGENT|AI_AGENT|env[[:space:]]+-[A-Za-z]*i|exec[[:space:]]+-[A-Za-z]*c)" \
+    if printf '%s' "$FB" | grep -Eq "(ANTIGRAVITY_AGENT|OPENCODE_CLIENT|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|GEMINI_CLI|CODEX_SANDBOX|CODEX_THREAD_ID|CURSOR_AGENT|AI_AGENT|DSH_SHELL|env[[:space:]]+-[A-Za-z]*i|exec[[:space:]]+-[A-Za-z]*c)" \
         && printf '%s' "$FB" | grep -Eq "commit\.sh|${B}git([^A-Za-z0-9_.-]|\$)"; then
         echo "agent marker tampering"; return 0
     fi
@@ -226,6 +237,8 @@ case "$PARSE" in
         FB_TOOL=$(printf '%s' "$RAW_INPUT" | grep -oE '"tool_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
         case "$FB_TOOL" in
             Edit|Write|MultiEdit|NotebookEdit) ;;
+            apply_patch|patch)
+                RAW_INPUT=$(printf '%s' "$RAW_INPUT" | sed 's/\\n/ /g' | grep -oE '(Add|Update) File: [^ "\\]+|Move to: [^ "\\]+' | sed -E 's/^.*: (.*)$/"file_path":"\1"/') ;;
             "") printf '%s' "$RAW_INPUT" | grep -q '^[[:space:]]*{' || exit 0 ;;
             *) exit 0 ;;
         esac
@@ -321,6 +334,20 @@ has_active_task() {
     printf '%s\n' "$ACTIVE_BLOCK" | grep -Eq 'Assignee:'
 }
 
+# human_prompt: can this harness put a question to the human that the agent cannot answer?
+# Claude Code: permissionDecision "ask". Antigravity: decision "force_ask", documented as "Always
+# prompts you for approval, ignoring cached permissions" (antigravity.google/docs/hooks, read
+# 2026-12-24). Codex parses "ask" but does not support it, Cursor does not enforce it, and an
+# OpenCode saved approval can satisfy one, so those three get no prompt from Dev-OS.
+human_prompt() {
+    [ $FROM_ARGS -eq 0 ] || return 1
+    case "$(devos_hook_format 2>/dev/null || echo claude)" in
+        claude|antigravity) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+FROM_ARGS=$#
+
 # 0. Self-approval guard: the model may not set the commit approval variables itself.
 if [ "$APPROVAL_ENV" = "1" ]; then
     block "RULE_8_COMMIT_GATE" \
@@ -344,6 +371,26 @@ if [ -n "$PROTECTED" ]; then
         "         Writing, moving or deleting Dev-OS gate state is blocked ($PROTECTED)." \
         "         .git/devos-* holds the TRIVIAL budget and session stamp; .git/hooks/* holds the commit gate." \
         "         Ask the human if these really need to change."
+fi
+
+# 0d. Only the person widens the commit policy or trusts a skill.
+if [ -n "$DEVOS_ADMIN" ]; then
+    block "GATE_STATE_TAMPER" \
+        "[ FAIL ] Dev-OS Policy Violation: '$DEVOS_ADMIN' is for the person, not the agent." \
+        "         Ask the human to run it in their own terminal."
+fi
+
+# 0e. The gates' own code and the harness settings.
+if [ -n "$GUARDED" ] && [ "$DEVOS_CONFIG_APPROVED" != "true" ]; then
+    if human_prompt; then
+        ASK_REASON="Dev-OS: this changes the gates or harness settings ($GUARDED). Allow only if you asked for it."
+    else
+        block "GATE_STATE_TAMPER" \
+            "[ FAIL ] Dev-OS Policy Violation (gates and harness settings are read-only to agents)" \
+            "         This changes $GUARDED, which decides what the gates do." \
+            "         Ask the human. They can edit it themselves, run 'devos update', or start the session" \
+            "         with DEVOS_CONFIG_APPROVED=true."
+    fi
 fi
 
 # 1. Destructive commands (Hard Rule 1)
@@ -372,20 +419,6 @@ if [ "$COMMIT_SH" = "noncanonical" ]; then
         "         from the project root. Running it through bash/sh/source/eval, ./, an absolute path or a" \
         "         substitution is blocked, because that spelling would skip the human approval prompt."
 fi
-
-# human_prompt: can this harness put a question to the human that the agent cannot answer?
-# Claude Code: permissionDecision "ask". Antigravity: decision "force_ask", documented as "Always
-# prompts you for approval, ignoring cached permissions" (antigravity.google/docs/hooks, read
-# 2026-12-24). Codex parses "ask" but does not support it, Cursor does not enforce it, and an
-# OpenCode saved approval can satisfy one, so those three get no prompt from Dev-OS.
-human_prompt() {
-    [ $FROM_ARGS -eq 0 ] || return 1
-    case "$(devos_hook_format 2>/dev/null || echo claude)" in
-        claude|antigravity) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-FROM_ARGS=$#
 
 # The run a human started hit its budget. The session that was doing it stops until the human
 # resumes it; other sessions in the same project carry on.
@@ -457,9 +490,9 @@ fi
 # UI-extension check applies to them.
 [ -n "$TARGETS" ] || [ -n "$UTARGETS" ] || exit 0
 
-UI_RE='\.(tsx|jsx|vue|svelte|html|css)$'
-UI_EXEMPT_RE='(^|/)(docs|\.agents)/|(^|/)DESIGN\.md$|(^|/)package\.json$|tailwind\.config|\.(test|spec|stories)\.'
-CODE_RE='\.(ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|php|vue|svelte|sql)$'
+UI_RE='\.(tsx|jsx|vue|svelte|astro|html|css|scss)$|\.blade\.php$'
+UI_EXEMPT_RE='(^|/)(docs|\.agents|design-refs)/|(^|/)DESIGN\.md$|(^|/)package\.json$|tailwind\.config|\.(test|spec|stories)\.'
+CODE_RE='\.(ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|php|vue|svelte|astro|sql)$'
 CODE_EXEMPT_RE='(^|/)(\.agents|docs|scripts|tests?|__tests__|node_modules)/|\.(test|spec|config)\.|\.d\.ts$|\.md$'
 
 UI_HIT=""; CODE_HIT=""; BOARD_HIT=""
@@ -545,16 +578,37 @@ fp_note() {
     echo "         TRIVIAL fast path not applied: $FP_WHY."
 }
 
-# 3. Mandatory Design Gate (Hard Rule 15): DESIGN.md must exist at the project root.
-if [ -n "$UI_HIT" ] && [ ! -f "DESIGN.md" ] && ! fast_path; then
-    block "MANDATORY_DESIGN_GATE" \
-        "[ FAIL ] Dev-OS Policy Violation (Mandatory Design Gate, Hard Rule 15)" \
-        "         Cannot create or modify frontend file '$UI_HIT' without DESIGN.md at the project root." \
-        "         Remediation:" \
-        "           1. Invoke the UI Designer agent with skill 'anti-ai-ui' (required by Hard Rule 15)." \
-        "           2. Extract design tokens and archetype matching this project." \
-        "           3. Author DESIGN.md at the project root and obtain QA approval before writing UI components." \
-        "$(fp_note)"
+# 3. Mandatory Design Gate (Hard Rule 15): DESIGN.md at the project root, saying which real
+# designs it came from. design_gap echoes what is missing, or nothing when the file will do.
+design_gap() {
+    if [ ! -f "DESIGN.md" ]; then echo "there is no DESIGN.md at the project root"; return; fi
+    if ! grep -q '[^[:space:]]' DESIGN.md 2>/dev/null; then echo "DESIGN.md is empty"; return; fi
+    if tr -d '\r' < DESIGN.md | grep -Eiq '^[[:space:]>*_-]*(design )?research (was )?skipped[:,].*approved by[[:space:]]+[^<[:space:]]'; then return; fi
+    _links=$(tr -d '\r' < DESIGN.md | awk '
+        /^#+[ \t]/ {
+            match($0, /^#+/); n = RLENGTH
+            if (tolower($0) ~ /^##+[ \t]+([0-9]+[.)][ \t]+)?references([ \t:(].*)?$/) { f = 1; lvl = n; next }
+            if (f && n <= lvl) f = 0
+        }
+        f' | grep -Eo 'https?://[^][ )|<>"`]+' | sort -u | grep -c .)
+    if [ "${_links:-0}" -lt 3 ]; then
+        echo "DESIGN.md has no '## References' section with at least 3 links (found ${_links:-0})"
+    fi
+}
+
+if [ -n "$UI_HIT" ]; then
+    DESIGN_GAP=$(design_gap)
+    if [ -n "$DESIGN_GAP" ] && ! fast_path; then
+        block "MANDATORY_DESIGN_GATE" \
+            "[ FAIL ] Dev-OS Policy Violation (Mandatory Design Gate, Hard Rule 15)" \
+            "         Cannot create or modify frontend file '$UI_HIT': $DESIGN_GAP." \
+            "         Remediation (any tool):" \
+            "           1. Read .agents/skills/design-research/SKILL.md and follow it: study real designs, let the human pick." \
+            "           2. Write DESIGN.md at the project root with a '## References' section listing at least 3 source links." \
+            "           3. If the human agrees to skip research (also after 'devos design apply'), add this line with their name:" \
+            "                Research skipped: approved by <name>, <reason>" \
+            "$(fp_note)"
+    fi
 fi
 
 # 4. Task Board Active Task Gate (optional strict mode: DEVOS_ENFORCE_TASK_BOARD=1).

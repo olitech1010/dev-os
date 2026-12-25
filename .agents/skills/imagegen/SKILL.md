@@ -1,12 +1,14 @@
 ---
 name: "imagegen"
-description: "Use when a task needs a raster image generated or edited with OpenAI image models through Codex: photos, illustrations, textures, sprites, mockups, transparent cutouts, or variants of a reference image. Not for SVG, icon systems, or visuals better built in HTML, CSS, or canvas. Uses the Codex built-in image tool; the scripts/image_gen.py CLI fallback needs OPENAI_API_KEY."
+description: "Use only when the user has asked for generated or AI-edited images: a raster image generated or edited generated or edited with OpenAI image models through Codex: photos, illustrations, textures, sprites, mockups, transparent cutouts, or variants of a reference image. Not for SVG, icon systems, or visuals better built in HTML, CSS, or canvas. Uses the Codex built-in image tool; the scripts/image_gen.py CLI fallback needs OPENAI_API_KEY."
 metadata:
   source: https://github.com/openai/skills
 license: Apache-2.0
 ---
 
 # Image Generation Skill
+
+**Generation is opt-in.** When a product being built needs photos and the user did not ask for generated ones, use free stock photos instead (`.agents/skills/design-research/references/images.md`), credited and matched to the audience. You may ask once, "stock photos (default) or generated?", and record the answer under `## Images` in `DESIGN.md`. In hands-off runs, use stock. Generate only after a yes, and match people and places to the audience there too.
 
 Generates or edits images for the current project (for example website assets, game assets, UI mockups, product mockups, wireframes, logo design, photorealistic images, or infographics).
 
@@ -60,6 +62,7 @@ Fallback-only docs/resources for CLI mode:
 - Creating simple shapes, diagrams, wireframes, or icons that are better produced directly in SVG, HTML/CSS, or canvas
 - Making a small project-local asset edit when the source file already exists in an editable native format
 - Any task where the user clearly wants deterministic code-native output instead of a generated bitmap
+- Filling a website or app with photos when the user has not asked for generated images (use stock)
 
 ## Decision tree
 

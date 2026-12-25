@@ -139,8 +139,8 @@ function main(argv, env, platform) {
     try { require('./lib/action-log.js').logPayload(input, format, root); } catch (e) { /* never disturb the session */ }
     try { require('./lib/auto-budget.js').tick(root, input); } catch (e) { /* same */ }
     // Only file writes have a scanner behind them; everything else is done once it is logged.
-    if (!/"(file_path|filePath|Path|TargetFile|targetFile|command|input|patch)"/.test(input)
-      || !/\.(tsx|jsx|vue|svelte|html|sql)\b|\.env/i.test(input)) process.exit(0);
+    if (!/"(file_path|filePath|Path|TargetFile|targetFile|command|input|patch|patchText)"/.test(input)
+      || !/\.(tsx|jsx|vue|svelte|astro|scss|html|sql|blade\.php)\b|\.env/i.test(input)) process.exit(0);
   }
 
   const shell = resolveHookShell(platform, env);

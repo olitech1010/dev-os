@@ -5,6 +5,33 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [5.5.0] - 2026-12-25
+
+### Action needed in existing projects
+- A `DESIGN.md` without references now blocks larger UI edits. Add a `## References` section with
+  at least 3 links, or, if you choose to skip research, the line
+  `Research skipped: approved by <your name>, <reason>`.
+- OpenCode 2 did not run the previous plugin, so its gates were off. Run `devos update`.
+
+### Design and images
+- Any new or restyled UI starts with research of real products, with or without a command.
+- Pinterest, Dribbble and One Page Love are the default galleries. Bing is gone. Popups are
+  closed, blank captures are flagged and a contact sheet shows every reference at once.
+- Images come from free licensed stock by default, matched to the audience and credited.
+  Generated images only when you ask. New script: `design-research/scripts/stock.js`.
+
+### Tools
+- New target for DeepSeek and any other agent: `--harness agents`.
+- Cursor, Codex and Antigravity get the main commands as skills; OpenCode gets native commands.
+- Much less instruction text is loaded at the start of a session.
+- `ANTIGRAVITY.md`, `.cursorrules` and `.windsurfrules` are no longer written.
+
+### Safety
+- `apply_patch` edits, PowerShell and `git.exe` forms, and more destructive git commands are
+  now checked. Hooks, harness settings and the manifest need your approval to change.
+- Git hooks work with husky, `core.hooksPath` and worktrees, and chain your existing hooks.
+- The secret scan knows more key formats. A skill containing `node_modules` fails the audit.
+
 ## [5.4.0] - 2026-12-24
 
 ### Added

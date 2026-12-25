@@ -1,7 +1,7 @@
 {
   "$comment": "Every external fact Dev-OS depends on, with the source and the date it was checked. The smoke test makes this binding: the CLI may not wire a hook event, emit a subagent frontmatter key, or use an OpenCode plugin hook that is not recorded here. scripts/check-conformance.js verifies that offline; with --fetch (CI only) it re-reads the doc pages and reports drift. The CLI itself never fetches.",
   "schemaVersion": "1.0.0",
-  "updated": "2026-12-24",
+  "updated": "2026-12-25",
   "stalenessWarningDays": 120,
   "harnesses": {
     "claude": {
@@ -224,6 +224,12 @@
           "claim": "A PreToolUse hook that answers \"ask\" is parsed, marked as failed, and the call continues. So commit.sh --agent only records a proposal in Codex.",
           "verified": "2026-12-24",
           "confidence": "doc-only"
+        },
+        {
+          "id": "codex-matcher-mcp",
+          "claim": "The PreToolUse matcher is a regex; MCP tools match by full mcp__server__tool name. No PowerShell tool name is documented.",
+          "verified": "2026-12-25",
+          "confidence": "doc-only"
         }
       ]
     },
@@ -319,6 +325,12 @@
           "verified": "2026-12-24",
           "how": "docs",
           "covers": "hook config locations, schema, events, payloads, output"
+        },
+        {
+          "url": "https://antigravity.google/docs/subagents",
+          "verified": "2026-12-25",
+          "how": "docs",
+          "covers": "subagent frontmatter and tool names"
         }
       ],
       "hookEvents": [
@@ -387,6 +399,12 @@
           "claim": "No environment variable is documented for the shells Antigravity starts. ANTIGRAVITY_AGENT comes from the @vercel/detect-agent package, so commit.sh never relies on it alone.",
           "verified": "2026-12-24",
           "confidence": "doc-only"
+        },
+        {
+          "id": "antigravity-subagent-tools",
+          "claim": "Subagent tools are a list of Antigravity names (read_file, edit_file, write_file, run_command, search_web); an unmapped name may hang the subagent. No names are documented for grep, glob or web fetch.",
+          "verified": "2026-12-25",
+          "confidence": "doc-only"
         }
       ],
       "toolArgSpellings": {
@@ -443,6 +461,12 @@
       "configFile": ".opencode/plugins/devos.js",
       "docs": [
         {
+          "url": "https://opencode.ai/v2/docs/build/plugins/migrate-v1",
+          "verified": "2026-12-25",
+          "how": "docs",
+          "covers": "OpenCode 2 plugin definition"
+        },
+        {
           "url": "https://opencode.ai/docs/plugins/",
           "verified": "2026-11-08",
           "how": "docs",
@@ -480,9 +504,9 @@
         "experimental.text.complete"
       ],
       "hookEvents": [],
-      "schemaShape": "a JS module exporting a Plugin function that returns a flat object of named hooks",
-      "blocking": "throw from tool.execute.before; its output carries only args, so there is no decision field",
-      "contextOutput": "push onto output.system in experimental.chat.system.transform",
+      "schemaShape": "one default export: { id, setup(ctx) } for OpenCode 2 and server() returning named hooks for OpenCode 1.18.29+",
+      "blocking": "throw from tool.execute.before (1.x) or from ctx.tool.hook(\"execute.before\") (2.x)",
+      "contextOutput": "push onto output.system (1.x) or event.system in ctx.session.hook(\"context\") (2.x)",
       "facts": [
         {
           "id": "opencode-no-session-hooks",
@@ -497,9 +521,9 @@
           "confidence": "live"
         },
         {
-          "id": "opencode-skills-not-found",
-          "claim": "Measured with opencode debug skill in an OpenCode install, NO project-level skills are discovered: not from .agents/skills, .claude/skills or .opencode/skills. Only built-ins and the global ~/.claude/skills are listed. This contradicts opencode.ai/docs/skills and is why the same doc-only claims for Codex and Cursor are marked suspect.",
-          "verified": "2026-11-09",
+          "id": "opencode-skills-discovery",
+          "claim": "Measured on 1.x with opencode debug skill on 2026-11-09: no project-level skills were discovered. On 2026-12-25, OpenCode 2.6.7 and 1.19.6 did list .agents/skills (devos-auto, design-research) in the system prompt.",
+          "verified": "2026-12-25",
           "confidence": "live"
         },
         {
@@ -513,6 +537,12 @@
           "claim": "A saved approval can satisfy an ask permission, so it is not a per-commit human answer. commit.sh --agent only records a proposal in OpenCode.",
           "verified": "2026-12-24",
           "confidence": "doc-only"
+        },
+        {
+          "id": "opencode-v2-plugin-live",
+          "claim": "The generated plugin loaded on @opencode/cli 2.6.7 and opencode-ai 1.19.6 and refused git commit (and, on 2.6.7, an app.tsx write with no DESIGN.md) while allowing echo. Driven by a scripted local model endpoint.",
+          "verified": "2026-12-25",
+          "confidence": "live"
         }
       ]
     }

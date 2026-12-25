@@ -32,7 +32,7 @@ Skills are listed by name and description. Load the body only when it applies.
 |---|---|
 | New feature or behaviour change | `brainstorming`, then `writing-plans` (or `spec-driven` for a multi-task feature). No production code before an approved plan (R22). |
 | Bug or failing test | `qa`, then the stack skill. After 3 failed fixes, stop (R10). |
-| UI work | `anti-ai-ui`; a root `DESIGN.md` must exist first. |
+| UI work (new or restyled) | `design-research` first (real references, the human's pick, image source), then `anti-ai-ui`; a root `DESIGN.md` must exist. |
 | Commit or push | `git-ops`. Commits go through `.agents/scripts/commit.sh` only (R8). |
 | Review | `code-reviewer`, `security-review` for auth, input or secrets. |
 | Finishing | `human-checkpoint`, and update `docs/CURRENT_STATE.md` (R13). |

@@ -15,8 +15,41 @@ if [ -z "$REPO_ROOT" ]; then
     exit 1
 fi
 
-HOOKS_DIR="$REPO_ROOT/.git/hooks"
+# Ask git where it will look: core.hooksPath and worktrees move the folder.
+cd "$REPO_ROOT"
+abs_dir() {
+    case "$1" in
+        /*|[A-Za-z]:*) printf '%s\n' "$1" ;;
+        *) printf '%s/%s\n' "$REPO_ROOT" "$1" ;;
+    esac
+}
+HOOKS_DIR=$(abs_dir "$(git rev-parse --git-path hooks)")
+COMMON_DIR=$(abs_dir "$(git rev-parse --git-common-dir)")
+HUSKY="0"
+CUSTOM_PATH=$(git config --get core.hooksPath || true)
+if [ -n "$CUSTOM_PATH" ]; then
+    case "${HOOKS_DIR%/}" in
+        */.husky/_|*/.husky) HUSKY="1"; HOOKS_DIR="$REPO_ROOT/.husky" ;;
+    esac
+    # A folder outside this repository may be shared by every repository on the machine.
+    mkdir -p "$HOOKS_DIR"
+    _real=$(cd "$HOOKS_DIR" && pwd -P)
+    _root=$(pwd -P)
+    _common=$(cd "$COMMON_DIR" && pwd -P)
+    case "$_real/" in
+        "$_root"/*|"$_common"/*) ;;
+        *)
+            echo "[ FAIL ] core.hooksPath points outside this repository: $HOOKS_DIR"
+            echo "         The Dev-OS commit gate is NOT installed. Either unset it for this repository"
+            echo "         (git config --local core.hooksPath .githooks) and run this script again,"
+            echo "         or call .agents/scripts/commit.sh checks from your own shared hook."
+            exit 1 ;;
+    esac
+fi
 PRE_COMMIT_HOOK="$HOOKS_DIR/pre-commit"
+if [ "$HUSKY" = "1" ]; then
+    PRE_COMMIT_HOOK="$HOOKS_DIR/devos-pre-commit"
+fi
 
 echo "======================================"
 echo "   Dev-OS Git Hooks Installation"
@@ -147,7 +180,10 @@ fi
 if [ -f "$PRE_COMMIT_HOOK" ] && ! grep -q "DEVOS_COMMIT_APPROVED" "$PRE_COMMIT_HOOK"; then
     BACKUP_PATH="$PRE_COMMIT_HOOK.backup.$(date +%Y%m%d%H%M%S)"
     cp "$PRE_COMMIT_HOOK" "$BACKUP_PATH"
+    cp "$PRE_COMMIT_HOOK" "$PRE_COMMIT_HOOK.devos-chained"
+    chmod +x "$PRE_COMMIT_HOOK.devos-chained"
     echo "[ WARN ] Existing non-Dev-OS pre-commit hook detected. Backed it up to: $BACKUP_PATH"
+    echo "         It still runs after the Dev-OS checks, from: $PRE_COMMIT_HOOK.devos-chained"
 fi
 
 cat << 'EOF' > "$PRE_COMMIT_HOOK"
@@ -158,6 +194,7 @@ cat << 'EOF' > "$PRE_COMMIT_HOOK"
 echo "[ INFO ] Running Dev-OS Pre-Commit Checks..."
 
 # Run every check from the repository root so relative script paths resolve.
+DEVOS_HOOK_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
 [ -n "$REPO_ROOT" ] && cd "$REPO_ROOT"
 
@@ -171,7 +208,7 @@ if [ "$DEVOS_AGENT_COMMIT" = "1" ] && [ "$DEVOS_COMMIT_APPROVED" = "true" ] && {
     && grep -Eq '"commitPolicy"[[:space:]]*:[[:space:]]*"agent"' ".agents/manifest.json"; then
     DEVOS_AGENT_OK=1
 fi
-for DEVOS_MARKER in CLAUDECODE CLAUDE_CODE_ENTRYPOINT GEMINI_CLI CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID CURSOR_AGENT ANTIGRAVITY_AGENT OPENCODE_CLIENT AI_AGENT; do
+for DEVOS_MARKER in CLAUDECODE CLAUDE_CODE_ENTRYPOINT GEMINI_CLI CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID CURSOR_AGENT ANTIGRAVITY_AGENT OPENCODE_CLIENT AI_AGENT DSH_SHELL; do
     [ -n "${!DEVOS_MARKER}" ] || continue
     case "$DEVOS_MARKER" in
         CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|ANTIGRAVITY_AGENT|AI_AGENT) [ "$DEVOS_AGENT_OK" = "1" ] && continue ;;
@@ -215,9 +252,14 @@ if [ -n "$GITLEAKS_EXEC" ]; then
     echo "[ OK ] Gitleaks secret scan clean."
 else
     echo "[ INFO ] Running Dev-OS built-in secret scanner..."
-    STAGED_DIFF=$(git diff --cached --unified=0 2>/dev/null || true)
-    SECRET_PATTERN='(AKIA[0-9A-Z]{16}|ghp_[0-9a-zA-Z]{36}|github_pat_[0-9a-zA-Z_]{82}|sk-[0-9a-zA-Z]{32,}|sk-ant-[0-9a-zA-Z_-]{32,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|AIza[0-9A-Za-z\-_]{35}|xox[baprs]-[0-9a-zA-Z]{10,48})'
-    if echo "$STAGED_DIFF" | grep -E -q "$SECRET_PATTERN"; then
+    # Added lines only: deleting a leaked key must stay possible.
+    STAGED_DIFF=$(git diff --cached --unified=0 --no-color 2>/dev/null | grep '^+' | grep -v '^+++ ' || true)
+    SECRET_PATTERN='((AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[0-9a-zA-Z]{36}|github_pat_[0-9a-zA-Z_]{82}|sk-[0-9a-zA-Z]{32,}|sk-(ant|proj|svcacct)-[0-9a-zA-Z_-]{32,}|(sk|rk)_live_[0-9a-zA-Z]{16,}|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9/+]{40}|-----BEGIN [A-Z ]*PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9a-zA-Z-]{10,})'
+    # A password inside a connection URL, unless it points at this machine or is a placeholder.
+    URL_PATTERN='(postgres|postgresql|mysql|mongodb|mongodb[+]srv|redis|rediss|amqp|amqps)://[^:/@[:space:]"'"'"']*:[^@/[:space:]"'"'"'$<{*]+@[^/[:space:]"'"'"']+'
+    URL_PLACEHOLDER=':(password|pass|secret|changeme|postgres|root|example|x+)@|@(localhost|127[.]0[.]0[.]1|db|postgres|mysql|mongo|redis|host)(:|$)'
+    URL_HITS=$(printf '%s\n' "$STAGED_DIFF" | grep -E -o -e "$URL_PATTERN" | grep -E -i -v -e "$URL_PLACEHOLDER" || true)
+    if [ -n "$URL_HITS" ] || printf '%s\n' "$STAGED_DIFF" | grep -E -q -e "$SECRET_PATTERN"; then
         echo ""
         echo "[ FAIL ] DEV-OS SECRET SCANNER ERROR: Hardcoded credentials or private keys detected in staged changes."
         echo "[ WARN ] Commit aborted to prevent secret leak."
@@ -274,6 +316,12 @@ DOCS
 fi
 
 echo "[ OK ] Dev-OS pre-commit checks passed."
+
+# The hook that was here before Dev-OS still runs; its failure fails the commit.
+CHAINED="$DEVOS_HOOK_SELF.devos-chained"
+if [ -x "$CHAINED" ]; then
+    exec "$CHAINED" "$@"
+fi
 exit 0
 EOF
 
@@ -284,23 +332,42 @@ echo "[ OK ] Pre-commit hook successfully installed at: $PRE_COMMIT_HOOK"
 # pre-merge-commit: merge commits skip pre-commit, so refuse them from agent shells here.
 # Humans can still merge normally (no approval token is required for merges).
 PRE_MERGE_HOOK="$HOOKS_DIR/pre-merge-commit"
+[ "$HUSKY" = "1" ] && PRE_MERGE_HOOK="$HOOKS_DIR/devos-pre-merge-commit"
 if [ -f "$PRE_MERGE_HOOK" ] && ! grep -q "Dev-OS" "$PRE_MERGE_HOOK"; then
     BACKUP_PATH="$PRE_MERGE_HOOK.backup.$(date +%Y%m%d%H%M%S)"
     cp "$PRE_MERGE_HOOK" "$BACKUP_PATH"
+    cp "$PRE_MERGE_HOOK" "$PRE_MERGE_HOOK.devos-chained"
+    chmod +x "$PRE_MERGE_HOOK.devos-chained"
     echo "[ WARN ] Existing non-Dev-OS pre-merge-commit hook detected. Backed it up to: $BACKUP_PATH"
 fi
 cat << 'EOF' > "$PRE_MERGE_HOOK"
 #!/bin/bash
 
 # Dev-OS Pre-Merge-Commit Gate: AI agent shells cannot create merge commits.
-for DEVOS_MARKER in CLAUDECODE CLAUDE_CODE_ENTRYPOINT GEMINI_CLI CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID CURSOR_AGENT ANTIGRAVITY_AGENT OPENCODE_CLIENT AI_AGENT; do
+for DEVOS_MARKER in CLAUDECODE CLAUDE_CODE_ENTRYPOINT GEMINI_CLI CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_THREAD_ID CURSOR_AGENT ANTIGRAVITY_AGENT OPENCODE_CLIENT AI_AGENT DSH_SHELL; do
     if [ -n "${!DEVOS_MARKER}" ]; then
         echo "[ FAIL ] DEV-OS GATE ERROR: merge commit attempted from an AI agent shell ($DEVOS_MARKER is set)."
         echo "-> Ask the human to perform the merge."
         exit 1
     fi
 done
+[ -x "${BASH_SOURCE[0]}.devos-chained" ] && exec "${BASH_SOURCE[0]}.devos-chained" "$@"
 exit 0
 EOF
 chmod +x "$PRE_MERGE_HOOK"
 echo "[ OK ] Pre-merge-commit hook installed at: $PRE_MERGE_HOOK"
+
+# Husky runs the files in .husky/, so the gate is called from the team's own hook files.
+if [ "$HUSKY" = "1" ]; then
+    for _name in pre-commit pre-merge-commit; do
+        _file="$HOOKS_DIR/$_name"
+        _call="bash .husky/devos-$_name || exit \$?"
+        if ! grep -qF ".husky/devos-$_name" "$_file" 2>/dev/null; then
+            _tmp="$_file.devos-tmp"
+            { printf '%s\n' "$_call"; [ -f "$_file" ] && cat "$_file"; } > "$_tmp"
+            mv "$_tmp" "$_file"
+            chmod +x "$_file"
+            echo "[ OK ] Husky: added the Dev-OS call to .husky/$_name"
+        fi
+    done
+fi

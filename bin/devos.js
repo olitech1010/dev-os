@@ -20,8 +20,11 @@ const PKG_PATH = path.join(TEMPLATE_DIR, 'package.json');
 const PKG = fs.existsSync(PKG_PATH) ? JSON.parse(fs.readFileSync(PKG_PATH, 'utf8')) : { version: '3.0.0' };
 
 const STACKS = ['nextjs', 'laravel', 'django', 'react-native', 'express', 'fastapi', 'universal'];
-const HARNESSES = ['claude', 'cursor', 'opencode', 'antigravity', 'gemini', 'codex'];
-const PLATFORMS = ['claude', 'antigravity', 'cursor', 'opencode', 'codex', 'all'];
+const HARNESSES = ['claude', 'cursor', 'opencode', 'antigravity', 'gemini', 'codex', 'agents'];
+// 'agents' is the generic target: AGENTS.md plus .agents/skills/, which any tool can read.
+const HARNESS_ALIASES = { gemini: 'antigravity', windsurf: 'codex', deepseek: 'agents', dsh: 'agents', generic: 'agents', other: 'agents' };
+const canonicalHarness = (name) => HARNESS_ALIASES[name] || name;
+const PLATFORMS = ['claude', 'antigravity', 'cursor', 'opencode', 'codex', 'agents', 'all'];
 
 // ANSI color formatting — disabled when piped, in CI, or when NO_COLOR is set
 const useColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR && process.env.TERM !== 'dumb';
@@ -55,7 +58,7 @@ const DEVOS_RULES_DIGEST = [
   '- [R14] Session-Start Freshness: Run `git fetch --all --prune` and check `git status -sb` before scoping work.',
   '- [R13] Session-End State Obligation: Update `docs/CURRENT_STATE.md` before concluding any session modifying code.',
   '- [R22] Implementation Plan Gate: No production code without an approved plan in `docs/plans/` (an approved spec `docs/specs/<slug>/tasks.md` counts as the plan), except on the TRIVIAL Fast Path (under ~30 changed lines, no new dependency, schema, auth, or public API change).',
-  '- [R15] Mandatory Design Gate: Creating or editing frontend UI files (`*.tsx`, `*.jsx`, `*.vue`, `*.svelte`, `*.html`, `*.css`) is blocked until an approved `DESIGN.md` exists at the project root. The UI Designer produces it with the `anti-ai-ui` skill.',
+  '- [R15] Mandatory Design Gate: before building or restyling ANY UI, command or not, run the design-research skill (`.agents/skills/design-research`), show the human the board, then write `DESIGN.md` at the project root with a `## References` section. Images: ask the human once, stock (default) or generated, suited to the audience. UI file writes (`*.tsx`, `*.jsx`, `*.vue`, `*.svelte`, `*.html`, `*.css`) are blocked until `DESIGN.md` is approved.',
   '- [R16] Humanizer Gate: Documentation, PR summaries, and PRDs in `/docs/` must pass `.agents/scripts/humanize-check.sh`. The Tech Writer owns this gate.',
   '- [R23] Task Board Declaration: In guided/auto mode, declare an `[ IN_PROGRESS ]` task with an `Assignee:` in `docs/TASK_BOARD.md` before writing production code. Change modes only via `devos mode <mode>`.'
 ];
@@ -319,7 +322,7 @@ function printHelp() {
   console.log(`  ${colors.cyan}--harness <list>${colors.reset}      Target AI harnesses: ${HARNESSES.join(', ')}`);
   console.log(`  ${colors.cyan}--all-harnesses${colors.reset}       Generate configurations for all supported AI harnesses`);
   console.log(`  ${colors.cyan}--all-skills${colors.reset}          Install all skills instead of lean stack pack`);
-  console.log(`  ${colors.cyan}--skills${colors.reset}              Update or sync installed skills from upstream registry`);
+  console.log(`  ${colors.cyan}--skills${colors.reset}              Third-party skills are never auto-updated (see devos skill add)`);
   console.log(`  ${colors.cyan}--with-graft${colors.reset}          init: add the optional Graft codebase map (about 225 MB, never on by default)`);
   console.log(`  ${colors.cyan}--no-hooks${colors.reset}            Skip wiring runtime lifecycle hooks (.claude/settings.json) and the pre-commit gate`);
   console.log(`  ${colors.cyan}--install-gitleaks${colors.reset}    Install/upgrade Gitleaks via .agents/scripts/install-hooks.sh (default: detect only)`);
@@ -495,7 +498,7 @@ function countAgents(agentsDir) {
 function countSkills(skillsDir) {
   if (!fs.existsSync(skillsDir)) return 0;
   return fs.readdirSync(skillsDir).filter((f) => {
-    if (f === '_backup') return false;
+    if (f === '_backup' || isCommandSkill(path.join(skillsDir, f))) return false;
     return fs.statSync(path.join(skillsDir, f)).isDirectory();
   }).length;
 }
@@ -868,13 +871,13 @@ async function promptInitOptions(flags) {
 
   if (platform && platform !== 'all') {
     const list = platform.split(',').map((s) => s.trim().toLowerCase());
-    for (let item of list) {
-      if (item === 'gemini') item = 'antigravity';
-      if (item === 'windsurf') item = 'codex';
+    list.forEach((raw) => {
+      const item = canonicalHarness(raw);
       if (!HARNESSES.includes(item) && !PLATFORMS.includes(item)) {
-        throw new Error(`Unknown platform/harness '${item}'. Valid options: ${PLATFORMS.join(', ')}`);
+        throw new Error(`Unknown platform/harness '${raw}'. Valid options: ${PLATFORMS.join(', ')} (also ${Object.keys(HARNESS_ALIASES).join(', ')}). DeepSeek models inside Claude Code, Codex or OpenCode: pick that tool.`);
       }
-    }
+    });
+    platform = list.map(canonicalHarness).join(',');
   }
 
   const passed = flags.passed || {};
@@ -884,8 +887,11 @@ async function promptInitOptions(flags) {
   } else if (flags.existing) {
     isFresh = false;
   } else if (!process.stdin.isTTY) {
-    // Non-interactive shell (CI, pipes): never block on a prompt, never exit 0 having done nothing
-    throw new Error("Non-interactive terminal detected and no project type given. Re-run with '--existing' (inject into an existing project) or '--fresh' (new project), e.g. 'devos init --existing --stack universal --platform claude'.");
+    // Non-interactive shell (an agent, CI, a pipe): never block on a prompt. A folder that
+    // already holds files is treated as an existing project, which never overwrites its docs
+    // or standards; an empty one as a new project.
+    isFresh = !fs.readdirSync(TARGET_DIR).some((f) => !['.git', '.DS_Store'].includes(f));
+    console.log(`[ INFO ] No terminal to ask in: treating this folder as ${isFresh ? 'a new (--fresh)' : 'an existing (--existing)'} project. Defaults: all harnesses, interactive mode.`);
   } else {
     const rl = readline.createInterface({
       input: process.stdin,
@@ -941,14 +947,15 @@ async function promptInitOptions(flags) {
 
     if (!platform) {
       console.log(`\n${colors.bold}Step 3 · AI Coding Platform / Harness${colors.reset}`);
-      console.log(`  1) Google Antigravity / Gemini (ANTIGRAVITY.md, GEMINI.md, Agent Skills Standard) [Recommended]`);
+      console.log(`  1) Google Antigravity / Gemini (AGENTS.md, GEMINI.md, .agents/ hooks and skills)`);
       console.log(`  2) Claude Code (Anthropic Claude CLI, .claude/ commands, agents, hooks)`);
-      console.log(`  3) Cursor (.cursor/rules/devos.mdc, .cursorrules)`);
-      console.log(`  4) OpenCode (.opencode/rules/, OPENCODE.md)`);
-      console.log(`  5) Codex / Windsurf (AGENTS.md, .windsurfrules)`);
+      console.log(`  3) Cursor (AGENTS.md, .cursor/rules, .cursor/hooks.json)`);
+      console.log(`  4) OpenCode (AGENTS.md, .opencode/commands, .opencode/plugins)`);
+      console.log(`  5) Codex (AGENTS.md, .codex/hooks.json, skills)`);
       console.log(`  6) All Platforms (Universal Multi-Platform Setup) [Default]`);
+      console.log(`  7) Any other agent, e.g. DeepSeek Harness (AGENTS.md and .agents/skills)`);
 
-      const platAns = await ask(`\n${colors.cyan}Select option [1-6, or comma-separated e.g. 1,2] (default 6): ${colors.reset}`);
+      const platAns = await ask(`\n${colors.cyan}Select option [1-7, or comma-separated e.g. 1,2] (default 6): ${colors.reset}`);
       const choices = platAns.trim() ? platAns.trim().split(',').map((s) => s.trim()) : ['6'];
       const mapped = [];
       choices.forEach((c) => {
@@ -958,6 +965,7 @@ async function promptInitOptions(flags) {
         else if (c === '4') mapped.push('opencode');
         else if (c === '5') mapped.push('codex');
         else if (c === '6') mapped.push('all');
+        else if (c === '7') mapped.push('agents');
       });
       platform = mapped.length ? mapped.join(',') : 'all';
     }
@@ -1040,7 +1048,7 @@ const AGENT_DESCRIPTIONS = {
   devops: 'Dev-OS infrastructure and reliability specialist. Handles CI/CD, deployment, environment configuration, rollback, SLOs, incidents, and runbooks.',
   architect: 'Dev-OS system architect. Runs project inception (grill-me), designs architecture, and produces requirements documents.',
   researcher: 'Dev-OS research specialist. Investigates libraries, APIs, compatibility, and best practices; returns concise verdicts.',
-  'ui-designer': 'Dev-OS UI/UX design specialist. Applies the anti-ai-ui skill and a matched design system to author DESIGN.md to satisfy the Mandatory Design Gate.',
+  'ui-designer': 'Dev-OS UI/UX design specialist. Researches real designs (design-research skill), shows the board, then writes DESIGN.md with a References section; applies the anti-ai-ui skill.',
   telemetry: 'Dev-OS observability specialist. Tracks runtime errors, failure logs in .agents/telemetry/, and drafts RCA reports.',
   'eval-engineer': 'Dev-OS evaluation engineer. Measures capability benchmarks, pass@k, and prevents workflow regressions.',
   pm: 'Dev-OS product strategist. Defines user personas, maps user stories, and authors Given-When-Then acceptance criteria.',
@@ -1457,18 +1465,7 @@ function generateClaudeCommands(destAgents, destClaude, written, guard) {
     if (argHint) header.push(`argument-hint: ${yamlScalar(argHint)}`);
     header.push('---');
 
-    const out = [
-      ...header,
-      '',
-      body.trim(),
-      '',
-      '## Dev-OS Routing',
-      '',
-      `- Adopt the persona defined in \`.agents/agents/${agent}.md\` (delegate to the \`${agent}\` subagent if available).`,
-      `- Triage level: ${triage}. Workflow: ${workflow}. Follow the matching protocol in \`.agents/AGENTS.md\`.`,
-      '- Honor all Hard Rules in `.agents/AGENTS.md`, including the mechanical commit gate (`.agents/scripts/commit.sh`).',
-      ''
-    ].join('\n');
+    const out = [...header, '', body.trim(), '', ...commandRouting(agent, triage, workflow)].join('\n');
 
     const outPath = path.join(outDir, `${name}.md`);
     if (guard && !guard.allow(outPath, out)) return; // user content kept in place
@@ -1477,6 +1474,127 @@ function generateClaudeCommands(destAgents, destClaude, written, guard) {
     count++;
   });
   return count;
+}
+
+function commandRouting(agent, triage, workflow) {
+  return [
+    '## Dev-OS Routing',
+    '',
+    `- Adopt the persona defined in \`.agents/agents/${agent}.md\` (delegate to the \`${agent}\` subagent if available).`,
+    `- Triage level: ${triage}. Workflow: ${workflow}. Follow the matching protocol in \`.agents/AGENTS.md\`.`,
+    '- Honor all Hard Rules in `.agents/AGENTS.md`, including the mechanical commit gate (`.agents/scripts/commit.sh`).',
+    ''
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// Commands for tools without Dev-OS slash commands
+// ---------------------------------------------------------------------------
+// .agents/skills/ is read by Codex, Cursor, Antigravity, DeepSeek Harness and others, so the
+// main commands are also written there as `devos-<name>` skills. OpenCode reads command files
+// from .opencode/commands/ (https://opencode.ai/docs/commands/). Claude Code has the real
+// slash commands, so these skills are never linked into .claude/skills/.
+const MAIN_COMMANDS = ['auto', 'fix', 'design', 'redesign', 'review', 'test', 'refactor', 'secure', 'research', 'spec', 'deploy', 'commit'];
+const COMMAND_SKILL_MARKER = '<!-- devos-command-skill -->';
+const SKILL_HARNESSES = ['cursor', 'antigravity', 'codex', 'agents'];
+
+function isCommandSkill(skillDir) {
+  try {
+    return path.basename(skillDir).startsWith('devos-') &&
+      fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8').includes(COMMAND_SKILL_MARKER);
+  } catch (e) {
+    return false;
+  }
+}
+
+function readCommand(destAgents, name) {
+  const file = path.join(destAgents, 'commands', `${name}.md`);
+  if (!fs.existsSync(file)) return null;
+  // A Windows checkout has CRLF; what is generated from it must not depend on that.
+  const { data, body } = parseFrontmatter(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'));
+  const declared = safeFileStem(data.agent, 'orchestrator');
+  return {
+    body: body.trim(),
+    description: (typeof data.description === 'string' && data.description.trim()) || `Dev-OS ${name} command`,
+    routing: commandRouting(AGENT_ALIASES[declared] || declared, data.triage_level || 'STANDARD', data.workflow || 'standard')
+  };
+}
+
+function commandSkillContent(agentsDir, name) {
+  const cmd = readCommand(agentsDir, name);
+  if (!cmd) return null;
+  return [
+    '---',
+    `name: devos-${name}`,
+    `description: ${yamlScalar(`${cmd.description.replace(/\.$/, '')}. Use when the user types devos-${name} or /${name}, or asks for this Dev-OS workflow.`)}`,
+    '---',
+    '',
+    COMMAND_SKILL_MARKER,
+    `This is the Dev-OS \`${name}\` command for tools without its slash command. Where it says $ARGUMENTS, use what the user wrote after the command name.`,
+    '',
+    cmd.body,
+    '',
+    ...cmd.routing
+  ].join('\n');
+}
+
+function generateCommandSkills(targetDir, ctx) {
+  let count = 0;
+  MAIN_COMMANDS.forEach((name) => {
+    const content = commandSkillContent(path.join(targetDir, '.agents'), name);
+    if (content && writeGeneratedFile(path.join(targetDir, '.agents', 'skills', `devos-${name}`, 'SKILL.md'), content, ctx)) count++;
+  });
+  return `${count} command skills (.agents/skills/devos-*)`;
+}
+
+function generateOpenCodeCommands(targetDir, ctx) {
+  const dir = path.join(targetDir, '.agents', 'commands');
+  if (!fs.existsSync(dir)) return 0;
+  let count = 0;
+  fs.readdirSync(dir).filter((f) => f.endsWith('.md') && f !== 'README.md').forEach((f) => {
+    const name = safeFileStem(f.replace(/\.md$/, ''), null);
+    const cmd = name && readCommand(path.join(targetDir, '.agents'), name);
+    if (!cmd) return;
+    const content = ['---', `description: ${yamlScalar(cmd.description)}`, '---', '', cmd.body, '', ...cmd.routing].join('\n');
+    if (writeGeneratedFile(path.join(targetDir, '.opencode', 'commands', `${name}.md`), content, ctx)) count++;
+  });
+  return count;
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity subagents
+// ---------------------------------------------------------------------------
+// Antigravity discovers .agents/agents/*.md itself and warns that an unmapped tool name can
+// hang a subagent (https://antigravity.google/docs/subagents). The installed copy therefore
+// gets Antigravity names in `tools`, and keeps the Claude Code values under keys only the
+// Claude generator reads. Only names listed in Antigravity's docs are used; it documents no
+// search or web-fetch equivalents for Grep, Glob and WebFetch.
+const ANTIGRAVITY_TOOL_NAMES = { Read: 'read_file', Grep: 'read_file', Glob: 'read_file', Edit: 'edit_file',
+  Write: 'write_file', Bash: 'run_command', WebSearch: 'search_web' };
+const CLAUDE_ONLY_AGENT_KEYS = { tools: 'claudeTools', disallowedTools: 'claudeDisallowedTools', skills: 'claudeSkills' };
+
+function antigravityAgentSource(raw) {
+  const match = raw.match(/^---(\r?\n)([\s\S]*?)\r?\n---/);
+  if (!match || /^claudeTools:/m.test(match[2])) return raw;
+  const { data } = parseFrontmatter(raw);
+  const mapped = [...new Set(agentList(data.tools).map((t) => ANTIGRAVITY_TOOL_NAMES[t]).filter(Boolean))];
+  let head = match[2];
+  Object.entries(CLAUDE_ONLY_AGENT_KEYS).forEach(([key, moved]) => {
+    head = head.replace(new RegExp(`^${key}:`, 'm'), `${moved}:`);
+  });
+  if (mapped.length) head += match[1] + ['tools:', ...mapped.map((t) => `  - ${t}`)].join(match[1]);
+  return raw.replace(match[2], () => head);
+}
+
+function adaptAgentsForAntigravity(targetDir) {
+  const dir = path.join(targetDir, '.agents', 'agents');
+  if (targetDir === TEMPLATE_DIR || !fs.existsSync(dir)) return;
+  fs.readdirSync(dir).filter((f) => f.endsWith('.md')).forEach((f) => {
+    const file = path.join(dir, f);
+    const raw = fs.readFileSync(file, 'utf8');
+    const next = antigravityAgentSource(raw.replace(/\r\n/g, '\n'));
+    if (next !== raw) fs.writeFileSync(file, next, 'utf8');
+  });
 }
 
 // Claude Code subagent frontmatter, passed through from .agents/agents/*.md.
@@ -1548,7 +1666,7 @@ function generateClaudeAgents(destAgents, destClaude, written, guard) {
     const warn = (msg) => console.error(`${colors.yellow}[ WARN ] Agent '${file}' ${msg}${colors.reset}`);
 
     ['tools', 'disallowedTools'].forEach((key) => {
-      const list = agentList(data[key]);
+      const list = agentList(data[CLAUDE_ONLY_AGENT_KEYS[key]] || data[key]);
       if (list.length) lines.push(`${key}: ${yamlScalar(list.join(', '))}`);
     });
 
@@ -1595,7 +1713,7 @@ function generateClaudeAgents(destAgents, destClaude, written, guard) {
     });
 
     // Preloaded skills, validated against what is installed.
-    const skillNames = agentList(data.skills);
+    const skillNames = agentList(data.claudeSkills || data.skills);
     if (skillNames.length) {
       // installedSkillNames takes the project root; destAgents is <root>/.agents.
       const known = new Set(installedSkillNames(path.dirname(destAgents)));
@@ -1656,7 +1774,7 @@ function rootAgentsMdContent() {
   return [
     '## Dev-OS — Multi-Agent Engineering OS',
     '',
-    'This project uses Dev-OS by Olives Technologies. This block is the canonical cross-harness instruction set for Claude Code, Codex, Cursor, OpenCode, and Gemini. `devos update` regenerates everything between the Dev-OS markers; keep your own notes outside them.',
+    'Dev-OS by Olives Technologies. `devos update` rewrites everything between the Dev-OS markers; keep your own notes outside them. Where `devos` is not on PATH, run `npx @olives/devos`.',
     '',
     '### Hard Rules Digest (Must be strictly obeyed at all times)',
     ...DEVOS_RULES_DIGEST,
@@ -1668,25 +1786,23 @@ function rootAgentsMdContent() {
     ...SESSION_MODE_DIRECTIVE,
     '',
     '### Roster and Protocols',
-    '- Full roster, workflows, triage levels, and the Hard Rules in full: `.agents/AGENTS.md`. Read it before scoping work.',
-    '- Agent personas: `.agents/agents/`. Skills: `.agents/skills/<name>/SKILL.md`.',
+    '- Full roster, workflows, triage levels, and Hard Rules: `.agents/AGENTS.md`. Open it for multi-step work, not for small fixes.',
+    '- Agent personas: `.agents/agents/`. Skills: `.agents/skills/<name>/SKILL.md`. Without slash commands, the workflows are the `devos-<name>` skills (devos-auto, devos-fix, devos-design).',
     '- Spec-driven features: `docs/specs/<slug>/` holds `requirements.md`, `design.md`, and `tasks.md`. Validate with `devos spec check <slug>`; list parallel waves with `devos spec waves <slug>`.',
     '- Plans: `docs/plans/`. Task Board: `docs/TASK_BOARD.md`. Memory Vault: `.agents/memory/` (ADRs in `decisions/`, handoffs in `handoffs/`).',
     '- Coding standards: `CODING_STANDARDS.md`. Commits need a human answer every time (R8).'
   ].join('\n');
 }
 
-// A short pointer to AGENTS.md plus the critical rules digest. `importLine`
-// pulls AGENTS.md into harnesses that support imports (Claude Code, Gemini CLI).
+// A short pointer to AGENTS.md. Every harness that gets one also loads AGENTS.md (by
+// import or natively), so the rules digest is not repeated here. `importLine` pulls
+// AGENTS.md into harnesses that support imports (Claude Code, Gemini CLI).
 function thinPointerContent(title, importLine, extra) {
   return [
     `## Dev-OS — ${title}`,
     '',
-    'The canonical Dev-OS instructions are the Dev-OS block in `AGENTS.md` at the project root; the full rules are in `.agents/AGENTS.md`.',
+    'The Dev-OS instructions, including the Hard Rules, are the Dev-OS block in `AGENTS.md` at the project root.',
     ...(importLine ? ['', importLine] : []),
-    '',
-    '### Hard Rules Digest (Must be strictly obeyed at all times)',
-    ...DEVOS_RULES_DIGEST,
     ...(extra && extra.length ? ['', ...extra] : [])
   ].join('\n');
 }
@@ -1897,55 +2013,47 @@ function generateCursorConfig(targetDir, ctx = harnessContext(targetDir)) {
     'alwaysApply: true',
     '---',
     '',
-    thinPointerContent('Cursor', null, [
-      '### Mechanical Commit Gate',
-      'Agents never commit. Humans commit through `.agents/scripts/commit.sh`.'
-    ]),
+    thinPointerContent('Cursor', null),
     ''
   ].join('\n');
   const wrote = writeGeneratedFile(mdcPath, mdcContent, ctx,
     (old) => /^---\r?\ndescription: Dev-OS /.test(old) && old.includes('(Cursor Rules)'));
 
-  upsertManagedBlock(path.join(targetDir, '.cursorrules'), [
-    '# Dev-OS Cursor Rules',
-    'Follow the Dev-OS block in AGENTS.md and the full rules in .agents/AGENTS.md.',
-    'Agents never commit. Humans commit through .agents/scripts/commit.sh.',
-    ''
-  ].join('\n'), { targetDir, ctx });
+  retireManagedBlockFile(path.join(targetDir, '.cursorrules'), ctx, 'Cursor reads AGENTS.md and .cursor/rules/');
 
   const cursorHooks = writeHarnessJson(path.join(targetDir, '.cursor', 'hooks.json'), cursorHooksConfig(), ctx, '.cursor/hooks.json');
-  return (wrote ? '.cursor/rules/devos.mdc + .cursorrules' : '.cursorrules (kept your edited .cursor/rules/devos.mdc)') + ' + ' + cursorHooks;
+  return (wrote ? '.cursor/rules/devos.mdc' : 'kept your edited .cursor/rules/devos.mdc') + ' + ' + cursorHooks;
 }
 
 const OPENCODE_SCHEMA = 'https://opencode.ai/config.json';
-const OPENCODE_INSTRUCTIONS = ['.agents/AGENTS.md'];
+// Earlier versions added this to `instructions`, loading the whole 38 KB rule file every session.
+const OPENCODE_OLD_INSTRUCTION = '.agents/AGENTS.md';
 const LEGACY_OPENCODE_KEYS = ['name', 'version', 'rules', 'manifest'];
 
-// Merge Dev-OS into the project-root opencode.json: add `$schema` when absent
-// and union OPENCODE_INSTRUCTIONS into `instructions`. Every user key is kept.
-// A file that is not plain JSON (JSONC with comments) is never rewritten.
+// OpenCode reads AGENTS.md itself, so opencode.json needs nothing from Dev-OS beyond
+// `$schema` on a new file. The `instructions` entry earlier versions added is removed;
+// every other key is kept. A file that is not plain JSON is never rewritten.
 function mergeOpenCodeJson(configPath, ctx) {
+  const existed = fs.existsSync(configPath);
   let config = {};
-  if (fs.existsSync(configPath)) {
+  if (existed) {
     try {
       config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     } catch (e) {
       config = null;
     }
-    if (!config || typeof config !== 'object' || Array.isArray(config) ||
-      (config.instructions !== undefined && !Array.isArray(config.instructions))) {
-      ctx.notes.push({ level: 'warn', msg: `kept opencode.json untouched (not plain JSON or "instructions" is not an array); add ${JSON.stringify(OPENCODE_INSTRUCTIONS)} to "instructions" yourself` });
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      ctx.notes.push({ level: 'warn', msg: 'kept opencode.json untouched (not plain JSON)' });
       return 'kept';
     }
+    if (!Array.isArray(config.instructions) || !config.instructions.includes(OPENCODE_OLD_INSTRUCTION)) return 'unchanged';
+    config.instructions = config.instructions.filter((i) => i !== OPENCODE_OLD_INSTRUCTION);
+    if (!config.instructions.length) delete config.instructions;
+    ctx.notes.push({ level: 'info', msg: `opencode.json: removed ${OPENCODE_OLD_INSTRUCTION} from "instructions" (AGENTS.md is read natively)` });
+  } else {
+    config = { $schema: OPENCODE_SCHEMA };
   }
-  const instructions = Array.isArray(config.instructions) ? config.instructions.slice() : [];
-  OPENCODE_INSTRUCTIONS.forEach((i) => { if (!instructions.includes(i)) instructions.push(i); });
-  const { $schema, ...rest } = config;
-  const next = { $schema: $schema || OPENCODE_SCHEMA, ...rest, instructions };
-  const out = JSON.stringify(next, null, 2) + '\n';
-  const existed = fs.existsSync(configPath);
-  if (existed && fs.readFileSync(configPath, 'utf8') === out) return 'unchanged';
-  fs.writeFileSync(configPath, out, 'utf8');
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n', 'utf8');
   return existed ? 'merged' : 'created';
 }
 
@@ -1968,21 +2076,23 @@ function generateOpenCodeConfig(targetDir, ctx = harnessContext(targetDir)) {
   const opencodeDir = path.join(targetDir, '.opencode');
   retireLegacyOpenCodeJson(path.join(opencodeDir, 'opencode.json'), ctx);
   retireManagedBlockFile(path.join(targetDir, 'OPENCODE.md'), ctx, 'OpenCode reads AGENTS.md, not OPENCODE.md');
-  retireGeneratedFile(path.join(opencodeDir, 'rules', 'devos-rules.md'), ctx, 'opencode.json "instructions" now points at .agents/AGENTS.md',
+  retireGeneratedFile(path.join(opencodeDir, 'rules', 'devos-rules.md'), ctx, 'OpenCode reads AGENTS.md',
     (text) => text.startsWith('# OpenCode Dev-OS Rules'));
   removeDirIfEmpty(path.join(opencodeDir, 'rules'));
   removeDirIfEmpty(opencodeDir);
   const ocPlugin = generateOpenCodePlugin(targetDir, ctx);
-  return `opencode.json (${status}) + ${ocPlugin}`;
+  const commands = generateOpenCodeCommands(targetDir, ctx);
+  return `opencode.json (${status}) + ${ocPlugin} + ${commands} commands (.opencode/commands/)`;
 }
 
 function generateAntigravityConfig(targetDir, ctx) {
   upsertManagedBlock(path.join(targetDir, 'GEMINI.md'), thinPointerContent('Gemini CLI', '@./AGENTS.md'), { targetDir, ctx });
-  upsertManagedBlock(path.join(targetDir, 'ANTIGRAVITY.md'), thinPointerContent('Google Antigravity', null), { targetDir, ctx });
+  retireManagedBlockFile(path.join(targetDir, 'ANTIGRAVITY.md'), ctx, 'Antigravity reads AGENTS.md, not ANTIGRAVITY.md');
+  adaptAgentsForAntigravity(targetDir);
   // Antigravity CLI reads .agents/hooks.json at the project root. That is a FILE beside the
   // .agents/hooks/ script directory, not inside it.
   const agHooks = writeHarnessJson(path.join(targetDir, '.agents', 'hooks.json'), antigravityHooksConfig(), ctx, '.agents/hooks.json');
-  return 'ANTIGRAVITY.md + GEMINI.md + ' + agHooks;
+  return 'GEMINI.md + ' + agHooks;
 }
 
 function generateGeminiConfig(targetDir, ctx) {
@@ -1993,11 +2103,10 @@ function generateCodexConfig(targetDir, ctx = harnessContext(targetDir)) {
   const codexDir = path.join(targetDir, '.codex');
   retireManagedBlockFile(path.join(codexDir, 'instructions.md'), ctx, 'Codex reads AGENTS.md');
   removeDirIfEmpty(codexDir);
-  upsertManagedBlock(path.join(targetDir, '.windsurfrules'),
-    '# Dev-OS Windsurf Rules\nFollow the Dev-OS block in AGENTS.md and the full rules in .agents/AGENTS.md.\n', { targetDir, ctx });
+  retireManagedBlockFile(path.join(targetDir, '.windsurfrules'), ctx, 'AGENTS.md is read instead');
   const codexHooks = writeHarnessJson(path.join(targetDir, '.codex', 'hooks.json'), codexHooksConfig(), ctx, '.codex/hooks.json');
   ctx.notes.push({ level: 'info', msg: 'Codex: run /hooks in Codex once to trust these hooks; until then they do not run. Trust is tied to each script\'s hash, so re-trust after a devos update.' });
-  return '.windsurfrules + ' + codexHooks;
+  return codexHooks;
 }
 
 // ---------------------------------------------------------------------------
@@ -2044,7 +2153,7 @@ const CODEX_HOOK_EVENTS = [
   ['SessionStart', 'session-start.sh', null, 60],
   ['UserPromptSubmit', 'user-prompt-submit.sh', null, 30],
   // Codex matches shell as Bash and patch edits as apply_patch/Edit/Write.
-  ['PreToolUse', 'pre-tool-use.sh', 'Bash|apply_patch|Edit|Write|NotebookEdit', 60],
+  ['PreToolUse', 'pre-tool-use.sh', 'Bash|apply_patch|Edit|Write|NotebookEdit|mcp__.*', 60],
   ['PostToolUse', 'post-tool-use.sh', null, 60],
   ['Stop', 'stop.sh', null, 30],
   ['SubagentStart', 'subagent-start.sh', null, 30],
@@ -2126,28 +2235,17 @@ function writeHarnessJson(filePath, value, ctx, label) {
   return label;
 }
 
-// The OpenCode plugin. OpenCode exposes no shell-hook mechanism, so the adapter is
-// a plugin that shells out to the same scripts. Hook names and signatures come from
-// the INSTALLED @opencode-ai/plugin typings (1.18.26), not the docs: the plugin API
-// doc pages 404 and the third-party write-ups contradict each other.
-//   tool.execute.before(input {tool, sessionID, callID}, output {args})
-//     -> returns Promise<void>; output carries only args, so THROWING is the only
-//        way to refuse a call.
-//   experimental.chat.system.transform(input, output {system: string[]})
-//   experimental.session.compacting(input, output {context: string[], prompt?})
-// Hooks the plan named that do NOT exist: permission.asked (it is permission.ask),
-// session.created and session.compacted (session lifecycle comes through `event`).
+// The OpenCode plugin. OpenCode has no shell-hook mechanism, so the adapter is a plugin that
+// runs the same scripts. One default export serves both major versions:
+//   OpenCode 2 reads { id, setup(ctx) }  (https://opencode.ai/v2/docs/build/plugins/migrate-v1;
+//     Plugin.define() returns its argument, so nothing is imported and no package is needed)
+//   OpenCode 1 (1.18.29 and newer) reads server()
+// Run against @opencode/cli 2.6.7 and opencode-ai 1.19.6 on 2026-12-25 with a scripted local model.
 function openCodePluginSource() {
-  return `// Dev-OS adapter for OpenCode. GENERATED by \`devos init\` / \`devos update\`.
+  return `// Dev-OS adapter for OpenCode 1 and 2. GENERATED by \`devos init\` / \`devos update\`.
 // Edit .agents/hooks/ instead; this file is regenerated.
-//
-// Hook names and signatures are taken from the installed @opencode-ai/plugin
-// typings, verified 2026-11-08. OpenCode has no shell-hook mechanism, so this
-// plugin runs the same .agents/hooks/ scripts every other harness runs.
-// A Windows machine has no bash to spawn by name, so the scripts run through
-// .agents/hooks/run.js, which finds the bash that ships with Git.
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const FORMAT = "opencode";
@@ -2158,9 +2256,19 @@ function hookPath(root, script) {
   return existsSync(p) ? p : null;
 }
 
+// "devos hooks off" records the choice in the manifest.
+function hooksOff(root) {
+  try {
+    return JSON.parse(readFileSync(join(root, ".agents", "manifest.json"), "utf8")).hooksEnabled === false;
+  } catch (e) {
+    return false;
+  }
+}
+
 // Run a Dev-OS hook. Returns { status, stdout, stderr }, or null when the script
 // is not there (a partial install must not break the session).
 function runHook(root, script, payload) {
+  if (hooksOff(root)) return null;
   const launcher = hookPath(root, "run.js");
   if (!launcher || !hookPath(root, script)) return null;
   try {
@@ -2180,71 +2288,110 @@ function runHook(root, script, payload) {
   }
 }
 
-export const DevOsPlugin = async ({ directory, worktree }) => {
-  const root = worktree || directory || process.cwd();
-  // The session directive is computed once per process: chat.system.transform runs
-  // on every request, and re-running the session-start hook each time would pay for
-  // a git fetch per message.
-  let directive = null;
+// The session directive is computed once per project: the system hooks run on every
+// request, and re-running session-start would pay for a git fetch per message.
+const directives = new Map();
+function directive(root) {
+  if (!directives.has(root)) {
+    const res = runHook(root, "session-start.sh", { hook_event_name: "SessionStart", source: "startup", cwd: root });
+    directives.set(root, res && res.stdout ? res.stdout.trim() : "");
+  }
+  return directives.get(root);
+}
 
-  return {
-    // Inject the Dev-OS directive and bootstrap into the system prompt.
-    "experimental.chat.system.transform": async (_input, output) => {
-      if (directive === null) {
-        const res = runHook(root, "session-start.sh", { hook_event_name: "SessionStart", source: "startup", cwd: root });
-        directive = res && res.stdout ? res.stdout.trim() : "";
-      }
-      if (directive && Array.isArray(output.system)) output.system.push(directive);
-    },
+// The hooks read Claude Code field names; OpenCode sends camelCase ones.
+function toolInput(args) {
+  const out = { ...(args || {}) };
+  if (out.file_path === undefined) out.file_path = out.filePath !== undefined ? out.filePath : out.path;
+  if (out.old_string === undefined && out.oldString !== undefined) out.old_string = out.oldString;
+  if (out.new_string === undefined && out.newString !== undefined) out.new_string = out.newString;
+  return out;
+}
 
-    // Enforce the gates. output carries only args, so a refusal has to throw: that
-    // is what surfaces the reason to the model and stops the call.
-    "tool.execute.before": async (input, output) => {
-      const args = (output && output.args) || {};
-      const payload = {
-        hook_event_name: "PreToolUse",
-        tool_name: input && input.tool ? input.tool : "",
-        tool_input: args,
-        cwd: root,
-        session_id: input && input.sessionID ? input.sessionID : ""
+// Returns the refusal reason, or null when the call may run. status 2 is a refusal; a timeout
+// or any other failure to reach a verdict also refuses, because a gate that silently stops
+// gating is worse than a refused call. A missing script (partial install) blocks nothing.
+function refusal(root, tool, args, sessionID) {
+  const res = runHook(root, "pre-tool-use.sh", {
+    hook_event_name: "PreToolUse", tool_name: tool || "", tool_input: toolInput(args), cwd: root, session_id: sessionID || ""
+  });
+  if (!res || res.status === 0) return null;
+  return (res.stderr || "").trim() ||
+    (res.status === null ? "Dev-OS could not check this call within its timeout, so it was refused." : "Dev-OS blocked this call.");
+}
+
+// Records the call in the local action log; returns scanner findings for the model, if any.
+function findings(root, tool, args, sessionID, exit) {
+  const res = runHook(root, "post-tool-use.sh", {
+    hook_event_name: "PostToolUse", tool_name: tool || "", tool_input: toolInput(args),
+    tool_response: { exit_code: typeof exit === "number" ? exit : undefined }, cwd: root, session_id: sessionID || ""
+  });
+  return res && res.status === 2 ? res.stderr.trim() : "";
+}
+
+function compactionState(root) {
+  const res = runHook(root, "pre-compact.sh", { hook_event_name: "PreCompact", trigger: "auto", cwd: root });
+  return res && res.stdout ? res.stdout.trim() : "";
+}
+
+export default {
+  id: "devos.gates",
+
+  // OpenCode 2
+  async setup(ctx) {
+    const loc = ctx.location || {};
+    const root = [loc.project && loc.project.directory, loc.directory, process.cwd()]
+      .find((d) => d && hookPath(d, "run.js")) || loc.directory || process.cwd();
+
+    await ctx.tool.hook("execute.before", (event) => {
+      const reason = refusal(root, event.tool, event.input, event.sessionID);
+      if (reason) throw new Error(reason);
+    });
+    await ctx.tool.hook("execute.after", (event) => {
+      const done = event.status === "completed";
+      const meta = (done && event.result && event.result.metadata) || {};
+      const text = findings(root, event.tool, event.input, event.sessionID, done ? meta.exit : 1);
+      if (!text || !done || !event.result) return;
+      const content = event.result.content;
+      event.result = {
+        ...event.result,
+        content: Array.isArray(content) ? [...content, { type: "text", text }] : [content || "", text].join("\\n\\n")
       };
-      const res = runHook(root, "pre-tool-use.sh", payload);
-      // status 2 is a refusal. status null means the hook timed out or was killed, and any
-      // other non-zero status means it failed to reach a verdict: both fail closed, because a
-      // gate that silently stops gating is worse than a refused call. res === null means the
-      // script is not installed at all (a partial install), which must not block everything.
-      if (res && res.status !== 0) {
-        const reason = (res.stderr || "").trim() ||
-          (res.status === null
-            ? "Dev-OS could not check this call within its timeout, so it was refused."
-            : "Dev-OS blocked this call.");
-        throw new Error(reason);
-      }
-    },
+    });
+    await ctx.session.hook("context", (event) => {
+      const text = directive(root);
+      if (text) event.system.push({ type: "text", text });
+    });
+    await ctx.session.hook("compaction", (event) => {
+      const text = compactionState(root);
+      if (text) event.system.push({ type: "text", text });
+    });
+  },
 
-    // Record the call in the local action log and hand scanner findings back to the model.
-    "tool.execute.after": async (input, output) => {
-      const meta = (output && output.metadata) || {};
-      const res = runHook(root, "post-tool-use.sh", {
-        hook_event_name: "PostToolUse",
-        tool_name: input && input.tool ? input.tool : "",
-        tool_input: (input && input.args) || {},
-        tool_response: { exit_code: typeof meta.exit === "number" ? meta.exit : undefined },
-        cwd: root,
-        session_id: input && input.sessionID ? input.sessionID : ""
-      });
-      if (res && res.status === 2 && res.stderr.trim() && output && typeof output.output === "string") {
-        output.output += "\\n\\n" + res.stderr.trim();
+  // OpenCode 1
+  async server({ directory, worktree }) {
+    const root = [worktree, directory].find((d) => d && hookPath(d, "run.js")) || directory || process.cwd();
+    return {
+      "experimental.chat.system.transform": async (_input, output) => {
+        const text = directive(root);
+        if (text && Array.isArray(output.system)) output.system.push(text);
+      },
+      // output carries only args, so a refusal has to throw.
+      "tool.execute.before": async (input, output) => {
+        const reason = refusal(root, input && input.tool, output && output.args, input && input.sessionID);
+        if (reason) throw new Error(reason);
+      },
+      "tool.execute.after": async (input, output) => {
+        const meta = (output && output.metadata) || {};
+        const text = findings(root, input && input.tool, input && input.args, input && input.sessionID, meta.exit);
+        if (text && output && typeof output.output === "string") output.output += "\\n\\n" + text;
+      },
+      "experimental.session.compacting": async (_input, output) => {
+        const text = compactionState(root);
+        if (text && Array.isArray(output.context)) output.context.push(text);
       }
-    },
-
-    // Carry the operating state into the compaction prompt.
-    "experimental.session.compacting": async (_input, output) => {
-      const res = runHook(root, "pre-compact.sh", { hook_event_name: "PreCompact", trigger: "auto", cwd: root });
-      const text = res && res.stdout ? res.stdout.trim() : "";
-      if (text && Array.isArray(output.context)) output.context.push(text);
-    }
-  };
+    };
+  }
 };
 `;
 }
@@ -2268,7 +2415,7 @@ const HARNESS_ENFORCEMENT = [
   ['codex', 'Codex', '.codex/hooks.json', 'enforced ONLY after you trust the hooks: run /hooks in Codex (trust is tied to each script\'s hash, so re-trust after a devos update)', 'fixture-verified, not live-verified'],
   ['cursor', 'Cursor', '.cursor/hooks.json', 'enforced in a trusted workspace (exit 2 denies)', 'fixture-verified, not live-verified'],
   ['antigravity', 'Antigravity CLI', '.agents/hooks.json', 'enforced via {"decision":"deny"} (it does not read exit 2 as a denial)', 'fixture-verified, not live-verified'],
-  ['opencode', 'OpenCode', '.opencode/plugins/devos.js', 'enforced by the plugin (a refused call throws)', 'live-verified']
+  ['opencode', 'OpenCode', '.opencode/plugins/devos.js', 'enforced by the plugin (a refused call throws)', 'live-verified on 2.6.7 and 1.19.6 (2026-12-25)']
 ];
 
 // Write every selected harness's files. AGENTS.md is written for every
@@ -2278,7 +2425,8 @@ function generateHarnessConfigs(targetDir, harnesses, ctx) {
   if (harnesses.has('cursor')) done.push(`Cursor: ${generateCursorConfig(targetDir, ctx)}`);
   if (harnesses.has('opencode')) done.push(`OpenCode: ${generateOpenCodeConfig(targetDir, ctx)}`);
   if (harnesses.has('antigravity') || harnesses.has('gemini')) done.push(`Antigravity/Gemini: ${generateAntigravityConfig(targetDir, ctx)}`);
-  if (harnesses.has('codex')) done.push(`Codex/Windsurf: ${generateCodexConfig(targetDir, ctx)}`);
+  if (harnesses.has('codex')) done.push(`Codex: ${generateCodexConfig(targetDir, ctx)}`);
+  if (targetDir !== TEMPLATE_DIR && SKILL_HARNESSES.some((h) => harnesses.has(h))) done.push(generateCommandSkills(targetDir, ctx));
   return done;
 }
 
@@ -2341,7 +2489,7 @@ function installedSkillNames(targetDir) {
   const dir = path.join(targetDir, '.agents', 'skills');
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((f) => f !== '_backup' && !f.startsWith('.') && safeFileStem(f, null) &&
-    fs.statSync(path.join(dir, f)).isDirectory()).sort();
+    fs.statSync(path.join(dir, f)).isDirectory() && !isCommandSkill(path.join(dir, f))).sort();
 }
 
 // State of .claude/skills/<name>: missing | linked | dangling | foreign-link |
@@ -2524,7 +2672,9 @@ const DEVOS_HOOK_MARKER = '.agents/hooks/';
 const DEVOS_CLAUDE_HOOKS = {
   SessionStart: [{ hooks: [{ type: 'command', command: 'node .agents/hooks/run.js session-start.sh claude' }] }],
   UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node .agents/hooks/run.js user-prompt-submit.sh claude' }] }],
-  PreToolUse: [{ matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: 'node .agents/hooks/run.js pre-tool-use.sh claude' }] }],
+  // A matcher with anything beyond letters, digits, _ and | is a regular expression. The second
+  // alternative covers MCP tools that can write files or run commands.
+  PreToolUse: [{ matcher: '^(Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit)$|^mcp__.*__.*(write|edit|create|move|delete|remove|patch|append|replace|upload|push|commit|exec|run|shell|command|process)', hooks: [{ type: 'command', command: 'node .agents/hooks/run.js pre-tool-use.sh claude' }] }],
   // PostToolUse exit 2 shows stderr to Claude; the edit has already happened (hooks reference, exit code table)
   // Every tool: run.js writes the local action log first, then scans file writes only.
   PostToolUse: [{ hooks: [{ type: 'command', command: 'node .agents/hooks/run.js post-tool-use.sh claude' }] }],
@@ -2817,9 +2967,7 @@ function resolveHarnesses(rawChoice) {
     ALL_HARNESS_TARGETS.forEach((h) => selected.add(h));
     return selected;
   }
-  String(rawChoice).split(',').map((h) => h.trim().toLowerCase()).forEach((h) => {
-    if (h === 'gemini') h = 'antigravity';
-    if (h === 'windsurf') h = 'codex';
+  String(rawChoice).split(',').map((h) => canonicalHarness(h.trim().toLowerCase())).forEach((h) => {
     if (h === 'all') {
       ALL_HARNESS_TARGETS.forEach((p) => selected.add(p));
     } else if (HARNESSES.includes(h) || PLATFORMS.includes(h)) {
@@ -2851,6 +2999,53 @@ function copyCoreComponents(srcAgents, destAgents) {
     const src = path.join(srcAgents, file);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(destAgents, file));
   });
+}
+
+// The Dev-OS files that copyCoreComponents overwrites, so a local edit that is replaced
+// gets named. manifest.coreFiles records what was written last time.
+function listCoreFiles(srcAgents) {
+  const out = [];
+  const walk = (rel) => {
+    const abs = path.join(srcAgents, rel);
+    if (!fs.existsSync(abs)) return;
+    if (!fs.statSync(abs).isDirectory()) { out.push(rel); return; }
+    fs.readdirSync(abs).filter((f) => !TREE_SKIP_NAMES.has(f)).forEach((f) => walk(`${rel}/${f}`));
+  };
+  ['agents', 'commands', 'hooks', 'scripts', 'AGENTS.md', 'README.md', 'packs.json'].forEach(walk);
+  return out;
+}
+
+function snapshotCoreFiles(srcAgents, destAgents) {
+  const before = new Map();
+  listCoreFiles(srcAgents).forEach((rel) => {
+    const file = path.join(destAgents, rel);
+    if (fs.existsSync(file)) before.set(rel, sha256(fs.readFileSync(file)));
+  });
+  return before;
+}
+
+// Files whose previous content was neither what Dev-OS last wrote nor what it writes now.
+function replacedCoreFiles(srcAgents, destAgents, before, manifest) {
+  const recorded = (manifest && manifest.coreFiles) || {};
+  const generated = (manifest && manifest.generatedFiles) || {};
+  return [...before].filter(([rel, hash]) => {
+    const file = path.join(destAgents, rel);
+    if (!fs.existsSync(file) || sha256(fs.readFileSync(file)) === hash) return false;
+    const last = recorded[rel] || generated[`.agents/${rel}`];
+    return last !== hash;
+  }).map(([rel]) => `.agents/${rel}`);
+}
+
+function reportReplaced(files, backupRel) {
+  if (!files.length) return;
+  console.log(`${colors.yellow}[ WARN ] Replaced ${files.length} file(s) that differed from what Dev-OS last wrote (old copies in ${backupRel}/):${colors.reset}`);
+  files.forEach((f) => console.log(`${colors.yellow}         ${f}${colors.reset}`));
+}
+
+function recordCoreFiles(srcAgents, destAgents) {
+  const out = {};
+  snapshotCoreFiles(srcAgents, destAgents).forEach((hash, rel) => { out[rel] = hash; });
+  return out;
 }
 
 // Target manifest for migration decisions; tolerates a missing or broken file
@@ -2994,7 +3189,7 @@ function installSkillsAndPacks(srcAgents, destAgents, stack, allSkills, telemetr
 
   // Every skill dir gets a record; one Dev-OS does not ship is 'local'
   if (fs.existsSync(destSkills)) {
-    fs.readdirSync(destSkills).filter((f) => f !== '_backup' && fs.statSync(path.join(destSkills, f)).isDirectory()).forEach((sName) => {
+    fs.readdirSync(destSkills).filter((f) => f !== '_backup' && fs.statSync(path.join(destSkills, f)).isDirectory() && !isCommandSkill(path.join(destSkills, f))).forEach((sName) => {
       if (work.skills[sName]) return;
       const now = new Date().toISOString();
       work.skills[sName] = {
@@ -3083,6 +3278,8 @@ async function runInit(flags) {
   // Re-init over an existing install merges its manifest instead of resetting it
   const hadManifest = !insideSource && fs.existsSync(path.join(destAgents, 'manifest.json'));
   const prior = hadManifest ? readManifestLenient(destAgents) : null;
+  const coreBefore = !insideSource && hadAgents ? snapshotCoreFiles(srcAgents, destAgents) : new Map();
+  let initBackupRel = '.agents/_backup';
   if (prior && !hooksExplicit) hooks = recordedHooksChoice(prior, TARGET_DIR);
   if (!insideSource) {
     if (hadAgents) {
@@ -3090,6 +3287,7 @@ async function runInit(flags) {
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         const backupDir = path.join(destAgents, '_backup', stamp);
         copyRecursiveSync(destAgents, backupDir);
+        initBackupRel = relToTarget(TARGET_DIR, backupDir);
         return `saved (${path.relative(TARGET_DIR, backupDir)})`;
       });
     }
@@ -3270,6 +3468,8 @@ async function runInit(flags) {
     // hctx.manifest was read from the same file; it only lost records of retired files
     if (hctx.manifest.generatedFiles) manifest.generatedFiles = { ...hctx.manifest.generatedFiles };
     recordGeneratedFiles(manifest, TARGET_DIR, [...defaultAssetPaths(srcAgents, destAgents), ...hctx.written]);
+    reportReplaced(replacedCoreFiles(srcAgents, destAgents, coreBefore, prior), initBackupRel);
+    manifest.coreFiles = recordCoreFiles(srcAgents, destAgents);
     if (selectedHarnesses.has('claude')) {
       let linkRes = null;
       step('Linking skills for Claude Code (.claude/skills/)', () => {
@@ -3326,22 +3526,26 @@ async function runInit(flags) {
   console.log(`${colors.gray}╰${'─'.repeat(bodyWidth + 2)}╯${colors.reset}`);
 
   if (!flags.quiet) {
-    console.log(`\n${colors.bold}NEXT STEPS & PROMPTING GUIDE${colors.reset}`);
-    console.log(`  1. Open your AI coding environment (${harnessesList.join(', ')}).`);
-    console.log(`  2. ${colors.bold}Prompt the What, Not the How:${colors.reset} Dev-OS enforces roles, gates, and safety automatically.`);
-    console.log(`\n${colors.bold}Golden Prompt Formula for Dev-OS:${colors.reset}`);
-    console.log(`  ${colors.green}/auto Build a [product] for [target user].${colors.reset}`);
-    console.log(`  ${colors.cyan}Features:${colors.reset}     [key capabilities & user workflows]`);
-    console.log(`  ${colors.cyan}Integrations:${colors.reset} [database / auth / payments / external APIs]`);
-    console.log(`  ${colors.cyan}Seed Data:${colors.reset}    [initial sample records or assets in /docs]`);
-    console.log(`\n${colors.bold}Example:${colors.reset}`);
-    console.log(`  ${colors.yellow}/auto Build a single-location restaurant management and POS web app with Next.js and Supabase.${colors.reset}`);
-    console.log(`  ${colors.gray}• Staff POS with hands-free voice AI assistant 'Olives' (via Gemini)${colors.reset}`);
-    console.log(`  ${colors.gray}• Customer QR code ordering at tables with Paystack checkout${colors.reset}`);
-    console.log(`  ${colors.gray}• Ad banner carousel, bulk event order inquiries, and gift packages${colors.reset}`);
-    console.log(`  ${colors.gray}• Seed initial menu items and pricing from /docs${colors.reset}`);
-    console.log(`\n  Track execution anytime: inspect ${colors.cyan}docs/TASK_BOARD.md${colors.reset} or run ${colors.cyan}devos doctor${colors.reset}.\n`);
+    console.log(`\n${colors.bold}NEXT STEPS${colors.reset}`);
+    nextSteps(selectedHarnesses, hooks).forEach(([name, text]) => {
+      console.log(`  ${colors.cyan}${name}${colors.reset}: ${text}`);
+    });
+    console.log(`\n  Check the setup: ${colors.cyan}npx @olives/devos doctor${colors.reset}. Task progress: docs/TASK_BOARD.md.\n`);
   }
+}
+
+// One honest line per selected harness: how to start work there, and what is not enforced.
+function nextSteps(harnesses, hooks) {
+  const off = hooks ? '' : ' Hook gates are not wired (--no-hooks).';
+  const rows = [
+    ['claude', 'Claude Code', 'open the project and type /auto <what to build>, or /fix, /design.'],
+    ['opencode', 'OpenCode', 'type /auto <what to build>, /fix or /design. Gates run through .opencode/plugins/devos.js.'],
+    ['antigravity', 'Antigravity', 'ask for "devos-auto <what to build>" (a skill; also devos-fix, devos-design).'],
+    ['cursor', 'Cursor', 'ask for "devos-auto <what to build>" (a skill). Trust the workspace so hooks run.'],
+    ['codex', 'Codex', 'run /hooks once to trust the hooks, then ask for "devos-auto <what to build>" (a skill). Commit with: npx @olives/devos commit'],
+    ['agents', 'DeepSeek Harness and other agents', 'ask for "devos-auto <what to build>". No tool-call gates here: only the git hooks check the work. Commit with: npx @olives/devos commit']
+  ];
+  return rows.filter(([id]) => harnesses.has(id)).map(([, name, text]) => [name, text + off]);
 }
 
 // ---------------------------------------------------------------------------
@@ -3357,7 +3561,7 @@ function syncInstalledSkills(srcSkills, destSkills, manifest, options = {}) {
   if (!fs.existsSync(srcSkills) || !fs.existsSync(destSkills)) return result;
   if (path.resolve(srcSkills) === path.resolve(destSkills)) return result;
 
-  const installed = fs.readdirSync(destSkills).filter((f) => f !== '_backup' && fs.statSync(path.join(destSkills, f)).isDirectory());
+  const installed = fs.readdirSync(destSkills).filter((f) => f !== '_backup' && fs.statSync(path.join(destSkills, f)).isDirectory() && !isCommandSkill(path.join(destSkills, f)));
   for (const name of installed) {
     const srcPath = path.join(srcSkills, name);
     const destPath = path.join(destSkills, name);
@@ -3460,7 +3664,7 @@ function harnessesForUpdate(flags, manifest) {
   }
   const detected = new Set();
   if (fs.existsSync(path.join(TARGET_DIR, '.claude'))) detected.add('claude');
-  if (fs.existsSync(path.join(TARGET_DIR, 'ANTIGRAVITY.md'))) detected.add('antigravity');
+  if (fs.existsSync(path.join(TARGET_DIR, '.agents', 'hooks.json')) || fs.existsSync(path.join(TARGET_DIR, 'ANTIGRAVITY.md'))) detected.add('antigravity');
   if (fs.existsSync(path.join(TARGET_DIR, '.cursor', 'rules', 'devos.mdc'))) detected.add('cursor');
   if (fs.existsSync(path.join(TARGET_DIR, '.opencode')) || fs.existsSync(path.join(TARGET_DIR, 'opencode.json'))) detected.add('opencode');
   if (fs.existsSync(path.join(TARGET_DIR, '.codex')) || fs.existsSync(path.join(TARGET_DIR, '.windsurfrules'))) detected.add('codex');
@@ -3506,12 +3710,17 @@ async function runUpdate(flags) {
     }
   };
 
+  const coreBefore = insideSource ? new Map() : snapshotCoreFiles(srcAgents, destAgents);
+  const priorRecords = { coreFiles: { ...(manifest.coreFiles || {}) }, generatedFiles: { ...(manifest.generatedFiles || {}) } };
+  let updateBackupRel = '.agents/_backup';
+
   if (!insideSource) {
     // 1. Back up existing .agents/
     step('Backing up existing .agents/ to .agents/_backup/', () => {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const backupDir = path.join(destAgents, '_backup', stamp);
       copyRecursiveSync(destAgents, backupDir);
+      updateBackupRel = relToTarget(TARGET_DIR, backupDir);
       return `saved (${path.relative(TARGET_DIR, backupDir)})`;
     });
 
@@ -3616,6 +3825,7 @@ async function runUpdate(flags) {
         ...names.commands.map((n) => path.join(destAgents, 'commands', `${n}.md`))
       ];
       recordGeneratedFiles(manifest, TARGET_DIR, [...defaultAssetPaths(srcAgents, destAgents), ...packFiles, ...claudeWritten]);
+      manifest.coreFiles = recordCoreFiles(srcAgents, destAgents);
       if (previousVersion !== PKG.version) manifest.migratedFrom = previousVersion;
       manifest.version = PKG.version;
       manifest.hooksEnabled = hooksEnabled;
@@ -3631,12 +3841,12 @@ async function runUpdate(flags) {
       flags.commitPolicy ? normalizeCommitPolicy(flags.commitPolicy) : defaultCommitPolicy(TARGET_DIR)));
   }
 
-  // 5c. Dev-OS skills were synced in step 2c; --skills also updates skills.sh installs
-  if (flags.skills || flags.allSkills) {
-    try {
-      runSkillsCli(['update', '-y'], { stdio: 'ignore' });
-    } catch (e) {}
+  // Third-party skills are never updated here: that would pull code nobody has reviewed.
+  if (flags.skills) {
+    console.log(`${colors.gray}Third-party skills are not updated automatically. Add a new version with 'devos skill add <source>', which holds it for your review.${colors.reset}`);
   }
+
+  reportReplaced(replacedCoreFiles(srcAgents, destAgents, coreBefore, priorRecords), updateBackupRel);
 
   // 6. Pre-commit hook
   const gitDir = path.join(TARGET_DIR, '.git');
@@ -4023,6 +4233,13 @@ function trustContext(flags) {
     ...libContext(flags, []),
     isShipped,
     shippedUnchanged(name) {
+      // A generated command skill is trusted only when it is exactly what this version writes.
+      if (name.startsWith('devos-') && !isShipped(name)) {
+        const dir = path.join(TARGET_DIR, '.agents', 'skills', name);
+        const want = commandSkillContent(path.join(TEMPLATE_DIR, '.agents'), name.slice('devos-'.length));
+        return Boolean(want) && fs.readdirSync(dir).join() === 'SKILL.md' &&
+          fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n') === want;
+      }
       if (!isShipped(name)) return false;
       const hash = computeSkillHash(path.join(TARGET_DIR, '.agents', 'skills', name));
       if (hash === computeSkillHash(path.join(templateSkills, name))) return true;
@@ -4458,7 +4675,7 @@ function detectHarness() {
       if (m.platform && m.platform !== 'all') return m.platform;
     } catch (e) {}
   }
-  if (fs.existsSync(path.join(TARGET_DIR, 'ANTIGRAVITY.md'))) return 'antigravity';
+  if (fs.existsSync(path.join(TARGET_DIR, '.agents', 'hooks.json'))) return 'antigravity';
   if (fs.existsSync(path.join(TARGET_DIR, '.claude'))) return 'claude';
   if (fs.existsSync(path.join(TARGET_DIR, '.cursor'))) return 'cursor';
   if (fs.existsSync(path.join(TARGET_DIR, '.opencode'))) return 'opencode';
@@ -4597,7 +4814,7 @@ function confirmPrompt(question) {
 // in sync with AGENT_MARKERS in .agents/hooks/lib/hook-input.js (sources
 // listed there); DEVOS_AGENT_SHELL lets any other harness opt in explicitly.
 const AGENT_SHELL_MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'GEMINI_CLI', 'CODEX_SANDBOX',
-  'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'ANTIGRAVITY_AGENT', 'OPENCODE_CLIENT', 'AI_AGENT', 'DEVOS_AGENT_SHELL'];
+  'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'ANTIGRAVITY_AGENT', 'OPENCODE_CLIENT', 'DSH_SHELL', 'AI_AGENT', 'DEVOS_AGENT_SHELL'];
 
 function detectAgentShell(env = process.env) {
   return AGENT_SHELL_MARKERS.find((k) => {
@@ -5554,7 +5771,8 @@ function applyDesignSystem(catalogDir, system) {
   console.log(`${colors.green}[ OK ] Applied [${system.name}] design system to ./DESIGN.md${colors.reset}`);
   console.log(`  Category: ${colors.cyan}${system.category}${colors.reset}`);
   console.log(`  Colors:   Primary ${system.primaryColor} | Canvas ${system.backgroundColor}`);
-  console.log(`  Gate:     ${colors.green}Mandatory Design Gate Satisfied (.agents/hooks/pre-tool-use.sh unblocked)${colors.reset}\n`);
+  console.log(`  Gate:     ${colors.yellow}Still closed: DESIGN.md needs a "## References" section with 3 links (run the design-research skill),${colors.reset}`);
+  console.log(`            ${colors.yellow}or, if you choose to skip research, add the line: Research skipped: approved by <your name>, <reason>${colors.reset}\n`);
 
   console.log(`${colors.bold}Next Action (Multi-Agent UI Redesign):${colors.reset}`);
   console.log(`  To refactor existing frontend components to match this new design system:`);
@@ -5686,6 +5904,10 @@ function runDoctor(flags) {
   const agentsMdPath = path.join(TARGET_DIR, 'AGENTS.md');
   const agentsMdHasBlock = () => fs.readFileSync(agentsMdPath, 'utf8').includes(DEVOS_BLOCK_START);
 
+  const doctorManifest = readManifestLenient(path.join(TARGET_DIR, '.agents'));
+  const chosen = harnessesForUpdate({}, doctorManifest);
+  const unchosen = (id) => !chosen.has(id);
+  const hooksOff = doctorManifest.hooksEnabled === false;
   const checks = [
     { name: '.agents/ directory', path: path.join(TARGET_DIR, '.agents'), type: 'dir' },
     { name: 'Agent personas (.agents/agents/)', path: path.join(TARGET_DIR, '.agents', 'agents'), type: 'dir' },
@@ -5706,15 +5928,15 @@ function runDoctor(flags) {
     { name: 'Team roster (.agents/AGENTS.md)', path: path.join(TARGET_DIR, '.agents', 'AGENTS.md'), type: 'file' },
     { name: 'Coding standards (CODING_STANDARDS.md)', path: path.join(TARGET_DIR, 'CODING_STANDARDS.md'), type: 'file' },
     { name: 'Documentation (docs/)', path: path.join(TARGET_DIR, 'docs'), type: 'dir' },
-    { name: 'Claude Code commands (.claude/commands/)', path: path.join(TARGET_DIR, '.claude', 'commands'), type: 'dir', optional: true },
-    { name: 'Claude Code agents (.claude/agents/)', path: path.join(TARGET_DIR, '.claude', 'agents'), type: 'dir', optional: true },
-    { name: 'Claude Code hook wiring (.claude/settings.json PreToolUse)', path: path.join(TARGET_DIR, '.claude', 'settings.json'), type: 'file', optional: true, validate: () => claudeHooksWired(TARGET_DIR), invalidReason: 'Dev-OS PreToolUse hook not wired; run devos update' },
-    { name: `Commit approval prompt (permissions.ask ${DEVOS_COMMIT_ASK_RULE})`, path: path.join(TARGET_DIR, '.claude', 'settings.json'), type: 'file', optional: true, validate: () => commitAskRuleWired(TARGET_DIR), invalidReason: 'ask rule missing; run devos update (agent commits are refused without it)' },
-    { name: 'Claude Code skills (.claude/skills/ in sync with .agents/skills/)', path: path.join(TARGET_DIR, '.claude', 'skills'), type: 'dir', optional: true, skip: !hasClaudeDir, validate: () => !skillDrift, invalidReason: skillDrift },
+    { name: 'Claude Code commands (.claude/commands/)', path: path.join(TARGET_DIR, '.claude', 'commands'), type: 'dir', optional: true, skip: unchosen('claude') },
+    { name: 'Claude Code agents (.claude/agents/)', path: path.join(TARGET_DIR, '.claude', 'agents'), type: 'dir', optional: true, skip: unchosen('claude') },
+    { name: 'Claude Code hook wiring (.claude/settings.json PreToolUse)', path: path.join(TARGET_DIR, '.claude', 'settings.json'), type: 'file', optional: true, skip: unchosen('claude') || hooksOff, validate: () => claudeHooksWired(TARGET_DIR), invalidReason: 'Dev-OS PreToolUse hook not wired; run devos update' },
+    { name: `Commit approval prompt (permissions.ask ${DEVOS_COMMIT_ASK_RULE})`, path: path.join(TARGET_DIR, '.claude', 'settings.json'), type: 'file', optional: true, skip: unchosen('claude'), validate: () => commitAskRuleWired(TARGET_DIR), invalidReason: 'ask rule missing; run devos update (agent commits are refused without it)' },
+    { name: 'Claude Code skills (.claude/skills/ in sync with .agents/skills/)', path: path.join(TARGET_DIR, '.claude', 'skills'), type: 'dir', optional: true, skip: !hasClaudeDir || unchosen('claude'), validate: () => !skillDrift, invalidReason: skillDrift },
     { name: 'Cross-harness instructions (AGENTS.md Dev-OS block)', path: agentsMdPath, type: 'file', optional: true, validate: agentsMdHasBlock, invalidReason: 'no Dev-OS block; run devos update' },
-    { name: 'Cursor rules (.cursor/rules/devos.mdc)', path: path.join(TARGET_DIR, '.cursor', 'rules', 'devos.mdc'), type: 'file', optional: true },
-    { name: 'OpenCode config (opencode.json)', path: path.join(TARGET_DIR, 'opencode.json'), type: 'file', optional: true },
-    { name: 'Antigravity / Gemini instructions (ANTIGRAVITY.md)', path: path.join(TARGET_DIR, 'ANTIGRAVITY.md'), type: 'file', optional: true },
+    { name: 'Cursor rules (.cursor/rules/devos.mdc)', path: path.join(TARGET_DIR, '.cursor', 'rules', 'devos.mdc'), type: 'file', optional: true, skip: unchosen('cursor') },
+    { name: 'OpenCode config (opencode.json)', path: path.join(TARGET_DIR, 'opencode.json'), type: 'file', optional: true, skip: unchosen('opencode') },
+    { name: 'Antigravity hook wiring (.agents/hooks.json)', path: path.join(TARGET_DIR, '.agents', 'hooks.json'), type: 'file', optional: true, skip: unchosen('antigravity') || hooksOff },
     { name: 'Mechanical pre-commit hook (.git/hooks/pre-commit)', path: path.join(TARGET_DIR, '.git', 'hooks', 'pre-commit'), type: 'file', optional: true }
   ];
 
@@ -5811,7 +6033,7 @@ function runDoctor(flags) {
 
   // W6 (5.2.0): what each installed harness can actually enforce. A harness that cannot
   // block is labelled advisory rather than counted as a gate.
-  const harnessRows = HARNESS_ENFORCEMENT.filter(([, , file]) => fs.existsSync(path.join(TARGET_DIR, file)));
+  const harnessRows = hooksOff ? [] : HARNESS_ENFORCEMENT.filter(([id, , file]) => chosen.has(id) && fs.existsSync(path.join(TARGET_DIR, file)));
   if (harnessRows.length) {
     console.log(`\n  ${colors.bold}Cross-harness hooks${colors.reset}`);
     harnessRows.forEach(([, name, file, enforcement, checked]) => {
@@ -5843,7 +6065,8 @@ function runDoctor(flags) {
   console.log(`Diagnostic Summary: ${passedCount}/${requiredTotal} required checks passed.`);
 
   if (failedRequired === 0) {
-    console.log(`${colors.green}${colors.bold}[ OK ] Dev-OS environment is fully operational.${colors.reset}`);
+    if (hooksOff) console.log(`${colors.yellow}${colors.bold}[ WARN ] Dev-OS is installed, but the hook gates are OFF. Turn them on: devos hooks on${colors.reset}`);
+    else console.log(`${colors.green}${colors.bold}[ OK ] Dev-OS environment is fully operational.${colors.reset}`);
     const warns = results.filter((r) => r.status === 'WARN');
     if (warns.length) {
       console.log(`${colors.yellow}[ WARN ] ${warns.length} optional item(s) not set up.${colors.reset}`);
@@ -5872,8 +6095,8 @@ function runStatus(flags) {
   const hasClaude = fs.existsSync(path.join(TARGET_DIR, '.claude', 'commands'));
   const hasCursor = fs.existsSync(path.join(TARGET_DIR, '.cursor', 'rules', 'devos.mdc'));
   const hasOpenCode = fs.existsSync(path.join(TARGET_DIR, 'opencode.json')) || fs.existsSync(path.join(TARGET_DIR, 'OPENCODE.md'));
-  const hasAntigravity = fs.existsSync(path.join(TARGET_DIR, 'ANTIGRAVITY.md')) || fs.existsSync(path.join(TARGET_DIR, 'GEMINI.md'));
-  const hasCodex = fs.existsSync(path.join(TARGET_DIR, '.windsurfrules')) || fs.existsSync(path.join(TARGET_DIR, '.codex', 'instructions.md'));
+  const hasAntigravity = fs.existsSync(path.join(TARGET_DIR, '.agents', 'hooks.json')) || fs.existsSync(path.join(TARGET_DIR, 'GEMINI.md'));
+  const hasCodex = fs.existsSync(path.join(TARGET_DIR, '.codex', 'hooks.json'));
   const hasMemory = fs.existsSync(path.join(TARGET_DIR, '.agents', 'memory'));
   const hasTaskBoard = fs.existsSync(path.join(TARGET_DIR, 'docs', 'TASK_BOARD.md'));
   const hasDesign = fs.existsSync(path.join(TARGET_DIR, 'DESIGN.md')) || fs.existsSync(path.join(TARGET_DIR, 'docs', 'DESIGN.md'));
@@ -7159,7 +7382,11 @@ function runHooks(flags, positional) {
     const cleared = unwireHarnessHooks(TARGET_DIR);
     manifest.hooksEnabled = false;
     saveSkillManifest(manifest, TARGET_DIR);
-    console.log(`${colors.green}[ OK ]${colors.reset} Dev-OS hook gates are off.`);
+    console.log(`${colors.green}[ OK ]${colors.reset} Dev-OS agent hook gates are off.`);
+    console.log('  Still active: git hooks in this clone, and the commit/push permission rules in .claude/settings.json.');
+    if (fs.existsSync(path.join(TARGET_DIR, '.opencode', 'plugins', 'devos.js'))) {
+      console.log('  The OpenCode plugin reads this setting and stops gating from its next call.');
+    }
     if (claudeCleared) console.log('  Removed the Dev-OS entries from .claude/settings.json; your own hooks were kept.');
     cleared.forEach((rel) => console.log(`  Cleared ${rel}.`));
     console.log(`  ${colors.gray}devos update${colors.reset} will respect this. Run ${colors.gray}devos hooks on${colors.reset} to restore them.`);

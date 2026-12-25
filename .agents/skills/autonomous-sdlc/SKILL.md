@@ -36,7 +36,7 @@ Dev-OS operates in four distinct execution modes:
 - **Key Deliverable:** At the conclusion of the run, the system delivers:
   1. Full working codebase with passing tests.
   2. `docs/PROJECT_REQUIREMENTS.md` (Product spec).
-  3. `DESIGN.md` at project root (written by the UI Designer under `anti-ai-ui`).
+  3. `DESIGN.md` at project root (written by the UI Designer from `design-research`, under `anti-ai-ui`).
   4. Database schema + realistic seed data.
   5. `docs/TESTING_GUIDE.md` (Interactive step-by-step testing guide with `devos123` test accounts).
   6. Humanized documentation with zero AI fluff.
@@ -58,7 +58,7 @@ In `auto` mode, the team executes the following 10-stage pipeline:
 1. INCEPTION (Architect) ────────────────► docs/PROJECT_REQUIREMENTS.md (grill-me)
        │
        ▼
-2. DESIGN GATE (UI Designer) ────────────► DESIGN.md (at project root via anti-ai-ui)
+2. DESIGN GATE (UI Designer) ────────────► DESIGN.md (via design-research + anti-ai-ui)
        │
        ▼
 3. ARCHITECTURE & DB (DBA) ──────────────► Migrations + Seed Fixtures (devos123)

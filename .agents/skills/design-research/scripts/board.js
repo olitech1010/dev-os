@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 'use strict';
 
-// node board.js        reads design-refs/board.json, writes design-refs/board.html
+// node board.js                    reads design-refs/board.json, writes design-refs/board.html
+// node board.js --references B     after the pick: prints the "## References" section for DESIGN.md
 //
 // board.json:
 // { "project": "Barber booking", "question": "Which direction fits your shop?",
 //   "directions": [ { "name": "Quiet ledger", "summary": "one sentence", "fits": "why it suits the users",
 //     "risk": "what it costs", "palette": ["#111111", "#f4efe6"], "type": "Söhne, 16/24, tight headings",
-//     "references": [ { "file": "sites/x-desktop.png", "url": "https://x", "take": "the day view", "leave": "their logo and photos" } ] } ] }
+//     "references": [ { "file": "sites/x-desktop.jpg", "url": "https://x", "take": "the day view", "leave": "their logo and photos" } ] } ] }
 
 const fs = require('fs');
 const path = require('path');
@@ -28,6 +29,19 @@ directions.forEach((d) => {
     if (!r.take || !r.leave) fail(`${r.file} needs "take" and "leave": what is learned from it, and what is deliberately not used.`);
   });
 });
+
+const pick = process.argv.indexOf('--references');
+if (pick !== -1) {
+  const letters = String(process.argv[pick + 1] || '').toUpperCase().split(/[,+\s]+/).filter(Boolean);
+  const chosen = letters.map((l) => directions[l.charCodeAt(0) - 65]);
+  if (!letters.length || chosen.some((d) => !d)) fail(`Name the picked direction(s): --references ${directions.map((d, i) => String.fromCharCode(65 + i)).join(' | ')}`);
+  const cell = (s) => String(s).replace(/\|/g, '/').replace(/\s+/g, ' ');
+  // The picked directions first, then the rest, so the table holds what was looked at.
+  const rows = [...new Map(chosen.concat(directions).flatMap((d) => d.references).filter((r) => /^https?:\/\//.test(r.url || '')).map((r) => [r.url, r])).values()];
+  console.log(`## References\n\nPicked: ${chosen.map((d, i) => `${letters[i]}. ${cell(d.name)}`).join(' + ')}\n\n| Source | Taken | Not used |\n|---|---|---|\n${rows.map((r) => `| ${r.url.replace(/\|/g, '%7C')} | ${cell(r.take)} | ${cell(r.leave)} |`).join('\n')}`);
+  if (rows.length < 3) fail(`Only ${rows.length} linked reference(s). DESIGN.md needs at least 3.`);
+  process.exit(0);
+}
 
 const swatch = (c) => (/^#[0-9a-f]{3,8}$/i.test(c) ? `<li><i style="background:${c}"></i><code>${esc(c)}</code></li>` : '');
 const link = (r) => (/^https?:\/\//.test(r.url || '') ? `<a href="${esc(r.url)}" rel="noreferrer noopener">${esc(new URL(r.url).hostname)}</a>` : 'supplied by you');
