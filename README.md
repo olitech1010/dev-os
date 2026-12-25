@@ -405,6 +405,8 @@ The run pauses at the budget, or when a stage needs a permission you did not gra
 
 `devos benchmark --harness claude,codex` runs the same small tasks in each installed CLI and checks the results with a script.
 
+Each CLI names its models its own way, so give one per tool: `--model claude=haiku,opencode=opencode/big-pickle`. A single name goes to all of them.
+
 - **Passed** comes first. A cheap run that fails is not cheap.
 - **Tokens** include cached input where the CLI reports it, so compare them only between runs of the same CLI and model, or with care.
 - **Time** covers the whole CLI call, start-up included.

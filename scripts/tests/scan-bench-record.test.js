@@ -79,6 +79,9 @@ const saved = fs.readdirSync(path.join(dir, '.agents/evals/benchmarks'));
 const data = t.json(dir, `.agents/evals/benchmarks/${saved[0]}`);
 check('the JSON report carries the date', saved[0].startsWith(`harness-${date}`) && data.results.length === 2 && data.results[1].tasks[0].problem === 'answer was: It is 3000', JSON.stringify(data));
 check('an unknown harness is an error', devos(['benchmark', '--harness', 'nope'], dir, { env }).status === 1);
+r = devos(['benchmark', '--harness', 'claude,codex', '--limit', '1', '--model', 'claude=haiku,codex=mini', '--json'], dir, { env });
+check('each harness can be given its own model', r.status === 0 && JSON.parse(r.stdout).results.map((x) => x.model).join() === 'haiku,mini', r.out);
+check('a model for a harness that is not running is an error', devos(['benchmark', '--harness', 'claude', '--model', 'codex=mini'], dir, { env }).status === 1);
 
 // --- record ---
 write(dir, 'demo.tape', 'Type `ls`\n');
