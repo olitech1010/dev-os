@@ -37,14 +37,20 @@ function findOnPath(name, { platform = process.platform, env = process.env, exis
  * What to spawn for a resolved program: { file, prefix }. An npm .cmd shim is unwrapped to the
  * script it starts, so arguments are passed as an array and cmd.exe never parses them. That
  * matters: a prompt or an issue title may contain & or %, and must not become a command.
+ *
+ * Shims first test for a node.exe beside them, so that name is never the answer. npm's own
+ * npm.cmd and npx.cmd are written by hand and keep their script in a variable.
  */
 function unwrapShim(file, read = (f) => fs.readFileSync(f, 'utf8')) {
   if (!/\.(cmd|bat)$/i.test(file)) return { file, prefix: [] };
   let text = '';
   try { text = read(file); } catch (e) { return null; }
-  const m = /"%(?:~dp0|dp0%)\\?([^"%]+\.(?:c?js|mjs|exe))"/i.exec(text);
-  if (!m) return null;
-  const target = path.win32.join(path.win32.dirname(file), m[1]);
+  const name = path.win32.basename(file).slice(0, 3).toUpperCase();
+  const own = new RegExp(`SET "${name === 'NPX' ? 'NPX' : 'NPM'}_CLI_JS=%~dp0\\\\?([^"%]+\\.js)"`, 'i');
+  const quoted = [...text.matchAll(/"%(?:~dp0|dp0%)\\?([^"%]+\.(?:c?js|mjs|exe))"/gi)].map((x) => x[1]);
+  const script = (own.exec(text) || [])[1] || quoted.find((x) => !/(^|\\)node\.exe$/i.test(x));
+  if (!script) return null;
+  const target = path.win32.join(path.win32.dirname(file), script);
   return /\.exe$/i.test(target) ? { file: target, prefix: [] } : { file: process.execPath, prefix: [target] };
 }
 

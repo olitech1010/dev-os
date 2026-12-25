@@ -62,7 +62,7 @@ esac
 cd "$ROOT" 2>/dev/null || exit 0
 
 case "/$TARGET" in
-    */node_modules/*|*/.git/*|*/.agents/*|*/dist/*|*/build/*|*/.next/*) exit 0 ;;
+    */node_modules/*|*/.git/*|*/.agents/*|*/.claude/skills/*|*/dist/*|*/build/*|*/.next/*) exit 0 ;;
 esac
 [ -f "$TARGET" ] || exit 0
 

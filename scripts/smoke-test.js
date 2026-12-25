@@ -975,7 +975,10 @@ try {
     check('[W6] OpenCode gets a plugin at .opencode/plugins/devos.js', fs.existsSync(ocPlugin));
     if (fs.existsSync(ocPlugin)) {
       const src = fs.readFileSync(ocPlugin, 'utf8');
-      const syn = spawnSync(process.execPath, ['--check', ocPlugin], { encoding: 'utf8' });
+      // As .mjs: OpenCode loads plugins as modules, and Node 18 will not guess that from .js.
+      const ocModule = path.join(scratch, 'devos-plugin.mjs');
+      fs.copyFileSync(ocPlugin, ocModule);
+      const syn = spawnSync(process.execPath, ['--check', ocModule], { encoding: 'utf8' });
       check('[W6] the OpenCode plugin is syntactically valid JavaScript', syn.status === 0, (syn.stderr || '').slice(0, 300));
       check('[W6] the OpenCode plugin uses only hooks that exist in the installed typings',
         ['tool.execute.before', 'experimental.chat.system.transform', 'experimental.session.compacting'].every((h) => src.includes(h)) &&

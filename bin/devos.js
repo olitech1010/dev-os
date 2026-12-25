@@ -2234,7 +2234,7 @@ export const DevOsPlugin = async ({ directory, worktree }) => {
         session_id: input && input.sessionID ? input.sessionID : ""
       });
       if (res && res.status === 2 && res.stderr.trim() && output && typeof output.output === "string") {
-        output.output += "\n\n" + res.stderr.trim();
+        output.output += "\\n\\n" + res.stderr.trim();
       }
     },
 

@@ -98,4 +98,20 @@ check('devos telemetry actions lists them', r.status === 0 && /npm test/.test(r.
 r = devos(['telemetry', 'actions', '--since', '1d', '--json'], p);
 check('devos telemetry actions --json', JSON.parse(r.stdout).length === log.length, r.out);
 check('a bad --since is refused', devos(['telemetry', 'actions', '--since', 'soon'], p).status === 1);
+// --- Windows details that can be checked anywhere ---
+const { unwrapShim } = require('../../bin/lib/platform.js');
+const shim = (name, text) => { const s = unwrapShim(`C:\\npm\\${name}.cmd`, () => text); return s && [s.file === process.execPath ? 'node' : s.file, ...s.prefix].join(' '); };
+const npmShim = (target) => `@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n)\r\n"%_prog%"  "%dp0%\\node_modules\\${target}" %*\r\n`;
+check('an npm .cmd shim starts its script, not a bare node.exe', shim('claude', npmShim('x\\cli.js')) === 'node C:\\npm\\node_modules\\x\\cli.js', shim('claude', npmShim('x\\cli.js')));
+check('an npm .cmd shim for a program starts the program', shim('claude', '"%dp0%\\node_modules\\x\\claude.exe"   %*') === 'C:\\npm\\node_modules\\x\\claude.exe');
+const own = 'SET "NODE_EXE=%~dp0\\node.exe"\r\nSET "NPM_PREFIX_JS=%~dp0\\node_modules\\npm\\bin\\npm-prefix.js"\r\nSET "NPM_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npm-cli.js"\r\nSET "NPX_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npx-cli.js"\r\n"%NODE_EXE%" "%NPX_CLI_JS%" %*';
+check('npx.cmd and npm.cmd start their own scripts', /npx-cli\.js$/.test(shim('npx', own)) && /npm-cli\.js$/.test(shim('npm', own)), `${shim('npx', own)} ${shim('npm', own)}`);
+if (process.platform !== 'win32') {
+  // Windows gets copies of the skills where other systems get links.
+  const link = path.join(p, '.claude/skills');
+  fs.readdirSync(link).forEach((n) => { const real = fs.realpathSync(path.join(link, n)); fs.rmSync(path.join(link, n), { recursive: true }); fs.cpSync(real, path.join(link, n), { recursive: true }); });
+  const audit = t.run('bash', ['.agents/scripts/env-check.sh', '.'], { cwd: p });
+  check('copied skills do not fail the environment check', audit.status === 0, audit.out.slice(-600));
+}
+
 t.done('hooks');
