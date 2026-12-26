@@ -4,6 +4,10 @@ This document defines the multi-agent team. Each agent has a single role, define
 
 ---
 
+## Simple Setup
+
+When `.agents/manifest.json` has `"setup": "simple"` (`devos init --simple` or `devos simple on`), one agent does the work. The Dev-OS block in the root `AGENTS.md` applies instead of the roster, delegation, task board, plan gate (R22), handoffs and state file rules below. The safety rules (destructive actions, secrets, commit approval, protected gates) and the Mandatory Design Gate still apply. Only the person switches it.
+
 ## How the System Works
 
 ```

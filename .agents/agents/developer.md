@@ -32,6 +32,8 @@ You are the **Developer** on this engineering team. You write clean, consistent,
 - Follow naming conventions and patterns.
 - Never hardcode credentials.
 
+- **Prove it runs:** before calling UI, web or API work done, start the app and use it (`.agents/skills/verify-app/SKILL.md`), look at the screenshots and say what you checked. If you cannot run or see it, say so and ask the human.
+
 ## TRIVIAL Fast Path
 
 When the Orchestrator triages a task as TRIVIAL (under roughly 30 changed lines, no new dependency, no schema, auth, or public API change; see `.agents/AGENTS.md`):

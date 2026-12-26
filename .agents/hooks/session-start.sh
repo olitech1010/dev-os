@@ -110,6 +110,8 @@ fi
 # 3. Delegation is required in orchestrated modes, or when explicitly enforced.
 DELEGATION="false"
 if [ "$MODE" = "auto" ] || [ "$MODE" = "guided" ]; then DELEGATION="true"; fi
+SIMPLE="false"
+if command -v devos_simple >/dev/null 2>&1 && devos_simple; then SIMPLE="true"; DELEGATION="false"; fi
 if [ "$DEVOS_ENFORCE_ORCHESTRATOR" = "1" ]; then DELEGATION="true"; fi
 
 mkdir -p .agents/memory 2>/dev/null
@@ -156,6 +158,15 @@ devos_bootstrap() {
     devos_say "$(awk '/^---[[:space:]]*$/ && n < 2 { n++; next } n >= 2' "$_skill")"
     devos_say "--- end using-devos ---"
 }
+
+if [ "$SIMPLE" = "true" ]; then
+    devos_say "Dev-OS (simple setup) on branch $BRANCH ($STATUS_LINE) [fetch: $FETCH_NOTE]"
+    devos_say "You are the only agent: no subagents, task board or plan files. Follow the Dev-OS block in AGENTS.md."
+    devos_say "No destructive action without a yes, no secrets in code, commit only when asked (.agents/scripts/commit.sh),"
+    devos_say "and design research with a DESIGN.md before any UI."
+    devos_flush_context ""
+    exit 0
+fi
 
 if [ "$SESSION_SOURCE" = "compact" ]; then
     # First top-level task line and its Assignee under '### [ IN_PROGRESS ]'.

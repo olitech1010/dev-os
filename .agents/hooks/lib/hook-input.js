@@ -1059,7 +1059,7 @@ function checkUploads(cmd, args, seg, out, ctx) {
 // Arguments of a Dev-OS CLI call in any spelling (devos, npx @olives/devos, node bin/devos.js),
 // or null when the command is something else.
 function devosArgs(w) {
-  const i = w.slice(0, 5).findIndex((x) => /(^|[\\/])(olives-)?devos(\.js|\.cmd)?(@[^/]*)?$/.test(String(x)));
+  const i = w.slice(0, 5).findIndex((x) => /(^|[\\/])(olives-)?devos(-init)?(\.js|\.cmd)?(@[^/]*)?$/.test(String(x)));
   if (i === -1) return null;
   if (i > 0 && !/^(npx|npm|pnpm|pnpx|yarn|bunx|bun|node)$/.test(basename(w[0]).replace(/\.cmd$/, ''))) return null;
   return w.slice(i + 1).filter((a) => a !== '--');
@@ -1322,6 +1322,9 @@ function analyze(src, out, depth, ctx) {
       if (dv[0] === 'commit') out.commitSh.push('noncanonical');
       if (dv[0] === 'commit-policy' && dv[1] && !/^(-|human$|status$|show$)/.test(dv[1])) out.devosAdmin = `devos commit-policy ${dv[1]}`;
       if (dv[0] === 'skill' && dv[1] === 'trust') out.devosAdmin = 'devos skill trust';
+      // The simple setup drops gates, so turning it on is the person's call.
+      const named = dv.filter((a) => !a.startsWith('-'));
+      if ((named[0] === 'simple' && named[1] && !/^(off|status)$/.test(named[1])) || dv.some((a) => /^--simple(=|$)/.test(a))) out.devosAdmin = 'devos simple on';
       if (dv[0] === 'remotes' && dv[1] && dv[1] !== 'list') setExfil(out, `devos remotes ${dv[1]}`, 'push');
       if ((dv[0] === 'auto' || dv[0] === 'run') && dv.some((a) => a === '--resume' || a === '--reset')) out.autoResume = true;
     }
@@ -1506,7 +1509,7 @@ function fallbackCommitSh(t) {
 }
 const MARKER_RE = new RegExp(`\\b(${AGENT_MARKERS.join('|')})\\b`);
 const COMMIT_TOOL_RE = new RegExp(`commit\\.sh|\\.agents\\S*commit\\.js|${B}git([^A-Za-z0-9_.-]|$)`);
-const DEVOS_SENSITIVE_RE = /devos(\.js)?(@[^ \t]*)?[ \t]+(commit-policy|skill[ \t]+trust|remotes|commit|auto)\b/;
+const DEVOS_SENSITIVE_RE = /devos(\.js)?(@[^ \t]*)?[ \t]+(commit-policy|skill[ \t]+trust|remotes|commit|auto|simple|(init|setup)[^\n;&|]*--simple)\b/;
 const PTY_FB_RE = new RegExp(`${B}(script|expect|unbuffer|socat|empty|ptyrun|pty)[ \\t]`);
 const ENV_CLEAR_RE = /(^|[^A-Za-z0-9_.-])(env[ \t]+(-[A-Za-z]*i|--ignore-environment|-[ \t])|exec[ \t]+-[A-Za-z]*c)/;
 

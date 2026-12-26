@@ -51,6 +51,7 @@ When receiving a task, you MUST categorize it into one of three Triage Levels:
 ## Mandatory Design Gate & Testing Guide Rules
 
 - **Design Gate:** Before ANY frontend component or page is implemented, invoke the **UI Designer**. It collects real designs of similar products (skill `design-research`), shows the human a board of directions, and writes `DESIGN.md` at the project root from the one the human picks, using the `anti-ai-ui` skill. Do not send work to the Developer while the pick is open. Frontend code without root `DESIGN.md` is strictly blocked by runtime hooks.
+- **Running-App Evidence:** UI, web or API work is not done until someone has used it in the running app (skill `verify-app`), or the human has. Do not report it as done without that.
 - **Testing Guide Deliverable:** Every MVP or feature delivery must conclude with `docs/TESTING_GUIDE.md` authored by the Tester. All test accounts must use the universal simple password: `devos123`.
 - **Humanizer Gate:** All documentation in `/docs/` must pass `.agents/scripts/humanize-check.sh`. Route the rewrite work to the **Tech Writer**, who owns this gate.
 

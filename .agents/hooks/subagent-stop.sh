@@ -88,6 +88,9 @@ $CHANGED
 EOF
 [ -n "$CODE_CHANGED" ] || exit 0
 
+# The simple setup has no handoffs.
+command -v devos_simple >/dev/null 2>&1 && devos_simple && exit 0
+
 HANDOFF_DIR=".agents/memory/handoffs"
 if [ -d "$HANDOFF_DIR" ]; then
     for h in "$HANDOFF_DIR"/*; do

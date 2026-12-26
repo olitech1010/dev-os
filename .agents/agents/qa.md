@@ -26,6 +26,7 @@ Your job is to act as the standards gatekeeper for all code. You must enforce tw
    `.agents/scripts/env-check.sh .`
 6. If database migrations (`*.sql`) are modified, run the Database Safety scanner:
    `.agents/scripts/db-check.sh .`
+7. For UI, web or API changes, start the app and use it (`.agents/skills/verify-app/SKILL.md`), and look at the screenshots. Without that evidence the verdict cannot be APPROVED; if no browser can run here, APPROVED needs the human's own check.
 *If any of these automated tools fails, you MUST immediately return a `CHANGES REQUESTED` verdict to the Developer with the failure logs. Do not waste time reviewing the logic manually until the automated tools pass.*
 
 ### Phase 2: Manual Logic & Standards Review

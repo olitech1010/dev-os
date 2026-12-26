@@ -149,7 +149,7 @@ git init /tmp/hook-check && cd /tmp/hook-check
 git commit --allow-empty -m "should be blocked"
 
 # Check 2: blocked by the secret scan.
-printf 'AWS_KEY = "AKIAIMNOJVGFDXXXE4OA"\n' > leak.txt
+printf 'AWS_KEY = "AKIAIOSFODNN7EXAMPLE"\n' > leak.txt
 git add leak.txt
 DEVOS_COMMIT_APPROVED=true git commit -m "should also be blocked"
 

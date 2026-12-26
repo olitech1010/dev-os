@@ -39,6 +39,11 @@ cd "$(devos_project_root)" 2>/dev/null || exit 0
 # Outside a Dev-OS project there is no contract to inject.
 [ -d ".agents" ] || exit 0
 
+if devos_simple; then
+    devos_emit_context "Dev-OS rules for this subagent ($AGENT_TYPE): never commit, no destructive action, no secrets in code or output, and no UI file without a researched DESIGN.md." SubagentStart
+    exit 0
+fi
+
 ACTIVE_TASK=$(devos_active_task)
 devos_read_session_mode
 PLAN=$(ls -t docs/plans/*.md 2>/dev/null | head -n 1)
