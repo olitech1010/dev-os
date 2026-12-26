@@ -43,6 +43,21 @@ npx @olives/devos init --existing --stack nextjs      # non-interactive, existin
 npx github:olitech1010/dev-os init                    # straight from GitHub
 ```
 
+**Install or update straight from GitHub.** No npm release needed; this runs what is on `main` now:
+
+```bash
+npx github:olitech1010/dev-os init      # new install, from your project folder
+npx github:olitech1010/dev-os update    # update an existing install
+```
+
+To have the `devos` command everywhere, install it globally, and run the same line again to get a newer version. Then use `devos init` and `devos update`:
+
+```bash
+npm install -g github:olitech1010/dev-os
+```
+
+To stay on one version, add a tag or commit after `#`, for example `github:olitech1010/dev-os#50b3573`.
+
 **Quick project? Use the simple setup.** One agent, a short rules block, and only the everyday commands (`design`, `redesign`, `fix`, `review`, `verify`, `ship`, `commit`, `deploy`). No task board, delegation or planning steps. The safety gates (destructive commands, secrets, commit approval, protected hooks) and design research before UI stay on.
 
 ```bash
